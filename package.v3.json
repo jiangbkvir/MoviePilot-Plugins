@@ -1,14 +1,15 @@
 {
   "UnCrossSeedChecker": {
     "name": "未辅种检查器",
-    "description": "检查下载器中指定站点的种子是否已辅种到其他站点。",
+    "description": "按 pieces_hash 查询本地已完成种子在多个目标站点的收录与缺失情况。",
     "labels": "站点,辅种",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
     "system_version": ">=3.0.0",
     "history": {
+      "v3.1.0": "改为 pieces_hash 跨站查询：支持多下载器、多目标站点、站点适配器、缺失/失败/无凭据状态、详情与搜索跳转、可选 cron 和旧配置迁移。",
       "v3.0.0": "迁移到 MoviePilot V3 插件 SDK 与插件 API 注册方式。",
       "v1.0.0": "新增下载器种子扫描、站点识别、辅种检测和未辅种种子列表展示。"
     }
