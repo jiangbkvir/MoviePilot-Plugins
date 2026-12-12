@@ -1688,12 +1688,12 @@ class TangLottery(_PluginBase):
     def __extract_number_near_label(text: str, label: str) -> str:
         number = r"([\d,]+(?:\s*/\s*[\d,]+)?)"
         label_pattern = re.escape(label)
-        before = re.search(number + r"\s*(?:魔力|次|点)?\s*" + label_pattern, text)
-        if before:
-            return re.sub(r"\s+", " ", before.group(1)).strip()
         after = re.search(label_pattern + r"\s*[：:·，,\s]*(?:消耗|还可以抽)?\s*" + number, text)
         if after:
             return re.sub(r"\s+", " ", after.group(1)).strip()
+        before = re.search(number + r"\s*(?:魔力|次|点)?\s*" + label_pattern, text)
+        if before:
+            return re.sub(r"\s+", " ", before.group(1)).strip()
         return "-"
 
     @staticmethod

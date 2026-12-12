@@ -123,6 +123,16 @@ class TangLotteryPostSpinTest(unittest.TestCase):
         ))
         self.assertIsNone(result["kind"])
 
+    def test_cost_per_draw_prefers_value_after_label(self):
+        text = (
+            "认领: [ 1/1000 ] 标题 简介 发布者 IMDB链接 0 3 130 212 (0 新) "
+            "0 单次消耗：20000 魔力 · 今天还可以抽 500 次"
+        )
+        self.assertEqual(
+            "20000",
+            self.plugin_class._TangLottery__extract_number_near_label(text, "单次消耗")
+        )
+
 
 class TangLotteryReconcileTest(unittest.TestCase):
     @classmethod
