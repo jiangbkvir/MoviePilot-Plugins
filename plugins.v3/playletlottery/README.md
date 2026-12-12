@@ -1,6 +1,6 @@
 # PlayLet 自动抽奖助手
 
-MoviePilot V2 插件，用于按每日目标次数自动拆解并执行 PlayLet 抽奖，支持定时执行、立即执行、结果通知、历史记录和抽奖信息展示。
+MoviePilot V3 插件，用于按每日目标次数自动拆解并执行 PlayLet 抽奖，支持定时执行、立即执行、结果通知、历史记录和抽奖信息展示。
 
 ## 功能特性
 
@@ -16,10 +16,12 @@ MoviePilot V2 插件，用于按每日目标次数自动拆解并执行 PlayLet 
 
 ## 支持版本
 
-- V2 插件目录：`plugins.v2/playletlottery`
-- V2 索引：`package.v2.json`
+- 插件目录：`plugins.v3/playletlottery`
+- 插件索引：`package.v3.json`
+- 最低系统版本：`>=3.0.0`
+- 当前版本：`3.0.0`
 
-当前仓库只维护 V2 插件目录，版本号需与索引中的 `version` 保持一致。
+版本号需与索引中的 `version` 保持一致。
 
 ## 安装说明
 

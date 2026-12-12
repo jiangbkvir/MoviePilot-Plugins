@@ -12,9 +12,9 @@ import urllib3
 from apscheduler.triggers.cron import CronTrigger
 from urllib3.exceptions import InsecureRequestWarning
 
-from app.db.site_oper import SiteOper
-from app.log import logger
-from app.plugins import _PluginBase
+from app.db.oper.site import SiteOper
+from app.sdk.logging import logger
+from app.sdk.plugin import _PluginBase
 from app.schemas import NotificationType
 
 urllib3.disable_warnings(InsecureRequestWarning)
@@ -24,7 +24,7 @@ class GGPTMedalBuyer(_PluginBase):
     plugin_name = "GGPT勋章购买"
     plugin_desc = "自动续购 7 天有效的 GGPT 疯狂星期四勋章，避免到期后忘记手动购买。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.0"
+    plugin_version = "3.0.0"
     plugin_author = "jiangbkvir"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "ggptmedalbuyer_"
@@ -85,7 +85,7 @@ class GGPTMedalBuyer(_PluginBase):
     def get_api(self) -> List[Dict[str, Any]]:
         return [
             {
-                "path": "/GGPTMedalBuyer/run",
+                "path": "/run",
                 "endpoint": self.run_once_api,
                 "methods": ["POST"],
                 "auth": "apikey",

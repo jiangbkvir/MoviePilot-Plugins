@@ -3,11 +3,13 @@
     "name": "未辅种检查器",
     "description": "检查下载器中指定站点的种子是否已辅种到其他站点。",
     "labels": "站点,辅种",
-    "version": "1.0.0",
+    "version": "3.0.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
+    "system_version": ">=3.0.0",
     "history": {
+      "v3.0.0": "迁移到 MoviePilot V3 插件 SDK 与插件 API 注册方式。",
       "v1.0.0": "新增下载器种子扫描、站点识别、辅种检测和未辅种种子列表展示。"
     }
   },
@@ -15,11 +17,13 @@
     "name": "GGPT勋章购买",
     "description": "自动续购 7 天有效的 GGPT 勋章，避免到期后忘记手动购买。",
     "labels": "站点,自动化",
-    "version": "1.0.0",
+    "version": "3.0.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
+    "system_version": ">=3.0.0",
     "history": {
+      "v3.0.0": "迁移到 MoviePilot V3 插件 SDK 与站点数据访问接口。",
       "v1.0.0": "新增 GGPT 勋章自动购买、预计下次购买时间、购买记录和通知提醒。"
     }
   },
@@ -27,11 +31,14 @@
     "name": "不可躺自动抽奖助手",
     "description": "按每日目标次数自动拆解并执行不可躺抽奖。",
     "labels": "站点,自动化",
-    "version": "1.0.1",
+    "version": "3.1.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
+    "system_version": ">=3.0.0",
     "history": {
+      "v3.1.0": "重构抽奖执行流程：增加认证预检、服务器剩余次数校准、错误分类、超时结果对账和可中断等待，降低重复扣费风险。",
+      "v3.0.0": "迁移到 MoviePilot V3 插件 SDK，移除旧版插件 API 与事件注册方式。",
       "v1.0.1": "添加 TG Bot 命令支持。",
       "v1.0.0": "新增不可躺智能拆解自动抽奖、收益统计和奖品名称汇总。"
     }
@@ -40,11 +47,13 @@
     "name": "论坛动态监控",
     "description": "监控论坛 RSS/Atom 动态和蜂巢(pting.club) API，默认推送最近 24 小时内的新帖。",
     "labels": "站点,通知",
-    "version": "1.2.0",
+    "version": "3.0.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
+    "system_version": ">=3.0.0",
     "history": {
+      "v3.0.0": "迁移到 MoviePilot V3 插件 SDK 与插件 API 注册方式。",
       "v1.2.0": "新增清除推送缓冲功能，修复清除缓冲时与检查任务的竞态条件。",
       "v1.1.0": "新增蜂巢(pting.club) API 监控支持，通过 Flarum API 获取讨论列表。",
       "v1.0.3": "统一按东八区展示检查时间、推送时间和帖子发布时间。",
@@ -57,16 +66,32 @@
     "name": "PlayLet自动抽奖助手",
     "description": "按每日目标次数自动拆解并执行 PlayLet 抽奖。",
     "labels": "站点,自动化",
-    "version": "1.1.0",
+    "version": "3.0.0",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
+    "system_version": ">=3.0.0",
     "history": {
+      "v3.0.0": "迁移到 MoviePilot V3 插件 SDK 与站点数据访问接口。",
       "v1.1.0": "优化抽奖流程，采用安全策略。",
       "v1.0.3": "正常抽奖批次间隔由 10-20 秒调整为 4-5 秒。",
       "v1.0.2": "添加 TG Bot 命令支持。",
       "v1.0.1": "优化详情页抽奖信息实时读取、抽奖接口日志和失败重试策略。",
       "v1.0.0": "新增 PlayLet 智能拆解自动抽奖、收益统计和奖品名称汇总。"
+    }
+  },
+  "ScriptRunner": {
+    "name": "定时脚本运行",
+    "description": "按 cron 定时执行 Python 脚本或 curl 接口任务，并记录摘要和推送通知。",
+    "labels": "工具,自动化",
+    "version": "3.0.0",
+    "icon": "Moviepilot_A.png",
+    "author": "jiangbkvir",
+    "level": 1,
+    "release": true,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v3.0.0": "新增 Python 脚本与 curl 接口定时任务管理、Vue 配置页面、执行历史和通知。"
     }
   }
 }

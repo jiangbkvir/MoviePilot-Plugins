@@ -1,6 +1,6 @@
 # 论坛动态监控
 
-MoviePilot V2 插件，用于监控论坛 RSS/Atom 动态和蜂巢(pting.club) Flarum API，默认推送最近 24 小时内的新帖。
+MoviePilot V3 插件，用于监控论坛 RSS/Atom 动态和蜂巢(pting.club) Flarum API，默认推送最近 24 小时内的新帖。
 
 ## 功能特性
 
@@ -21,9 +21,10 @@ MoviePilot V2 插件，用于监控论坛 RSS/Atom 动态和蜂巢(pting.club) F
 
 ## 支持版本
 
-- V2 插件目录：`plugins.v2/forumrssmonitor`
-- V2 索引：`package.v2.json`
-- 当前插件不提供默认版目录
+- 插件目录：`plugins.v3/forumrssmonitor`
+- 插件索引：`package.v3.json`
+- 最低系统版本：`>=3.0.0`
+- 当前版本：`3.0.0`
 
 ## 安装说明
 

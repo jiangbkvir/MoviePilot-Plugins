@@ -4,20 +4,20 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.core.event import Event, eventmanager
-from app.db.site_oper import SiteOper
-from app.log import logger
-from app.plugins import _PluginBase
+from app.db.oper.site import SiteOper
+from app.sdk.events import Event, eventmanager
+from app.sdk.logging import logger
+from app.sdk.plugin import _PluginBase
+from app.sdk.utilities import StringUtils
 from app.schemas import NotificationType
 from app.schemas.types import EventType
-from app.utils.string import StringUtils
 
 
 class UnCrossSeedChecker(_PluginBase):
     plugin_name = "未辅种检查器"
     plugin_desc = "检查下载器中指定站点的种子是否已辅种到其他站点"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.0"
+    plugin_version = "3.0.0"
     plugin_author = "jiangbkvir,bfjy"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "uncrossseedchecker_"
@@ -82,7 +82,7 @@ class UnCrossSeedChecker(_PluginBase):
     def get_api(self) -> List[Dict[str, Any]]:
         return [
             {
-                "path": "/UnCrossSeedChecker/run",
+                "path": "/run",
                 "endpoint": self.run_once_api,
                 "methods": ["POST"],
                 "auth": "bear",
@@ -527,7 +527,7 @@ class UnCrossSeedChecker(_PluginBase):
 
     def __get_all_torrents(self) -> Optional[List[dict]]:
         try:
-            from app.helper.downloader import DownloaderHelper
+            from app.sdk.services import DownloaderHelper
             services = DownloaderHelper().get_services(name_filters=[self._downloader])
             if not services:
                 logger.warn(f"未找到下载器：{self._downloader}")
@@ -636,7 +636,7 @@ class UnCrossSeedChecker(_PluginBase):
 
     def __build_downloader_options(self) -> List[dict]:
         try:
-            from app.helper.downloader import DownloaderHelper
+            from app.sdk.services import DownloaderHelper
             configs = DownloaderHelper().get_configs()
             return [{"title": name, "value": name} for name in configs.keys()]
         except Exception as err:

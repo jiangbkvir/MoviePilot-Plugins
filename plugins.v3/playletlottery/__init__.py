@@ -13,10 +13,10 @@ import urllib3
 from apscheduler.triggers.cron import CronTrigger
 from urllib3.exceptions import InsecureRequestWarning
 
-from app.core.event import Event, eventmanager
-from app.db.site_oper import SiteOper
-from app.log import logger
-from app.plugins import _PluginBase
+from app.db.oper.site import SiteOper
+from app.sdk.events import Event, eventmanager
+from app.sdk.logging import logger
+from app.sdk.plugin import _PluginBase
 from app.schemas import NotificationType
 from app.schemas.types import EventType
 
@@ -27,7 +27,7 @@ class PlayletLottery(_PluginBase):
     plugin_name = "PlayLet自动抽奖助手"
     plugin_desc = "按每日目标次数自动拆解并执行 PlayLet 抽奖。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.1.0"
+    plugin_version = "3.0.0"
     plugin_author = "jiangbkvir,bfjy"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "playletlottery_"
@@ -94,7 +94,7 @@ class PlayletLottery(_PluginBase):
     def get_api(self) -> List[Dict[str, Any]]:
         return [
             {
-                "path": "/PlayletLottery/run",
+                "path": "/run",
                 "endpoint": self.run_once_api,
                 "methods": ["POST"],
                 "auth": "bear",

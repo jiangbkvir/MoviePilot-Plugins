@@ -15,8 +15,10 @@ MoviePilot 插件，用于检查下载器中指定站点的种子是否已辅种
 
 ## 支持版本
 
-- V2 插件目录：`plugins.v2/uncrossseedchecker`
-- V2 索引：`package.v2.json`
+- 插件目录：`plugins.v3/uncrossseedchecker`
+- 插件索引：`package.v3.json`
+- 最低系统版本：`>=3.0.0`
+- 当前版本：`3.0.0`
 
 ## 安装说明
 

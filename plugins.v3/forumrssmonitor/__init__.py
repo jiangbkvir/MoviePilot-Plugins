@@ -13,8 +13,8 @@ import urllib3
 from apscheduler.triggers.interval import IntervalTrigger
 from urllib3.exceptions import InsecureRequestWarning
 
-from app.log import logger
-from app.plugins import _PluginBase
+from app.sdk.logging import logger
+from app.sdk.plugin import _PluginBase
 from app.schemas import NotificationType
 
 urllib3.disable_warnings(InsecureRequestWarning)
@@ -24,7 +24,7 @@ class ForumRssMonitor(_PluginBase):
     plugin_name = "论坛动态监控"
     plugin_desc = "监控论坛 RSS/Atom 动态和蜂巢(pting.club) API，默认推送最近 24 小时内的新帖。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.2.0"
+    plugin_version = "3.0.0"
     plugin_author = "jiangbkvir,bfjy"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "forumrssmonitor_"
@@ -125,7 +125,7 @@ class ForumRssMonitor(_PluginBase):
     def get_api(self) -> List[Dict[str, Any]]:
         return [
             {
-                "path": "/ForumRssMonitor/run",
+                "path": "/run",
                 "endpoint": self.run_once_api,
                 "methods": ["POST"],
                 "auth": "bear",
@@ -133,7 +133,7 @@ class ForumRssMonitor(_PluginBase):
                 "description": "按当前插件配置立即检查一次论坛 RSS。"
             },
             {
-                "path": "/ForumRssMonitor/clear_cache",
+                "path": "/clear_cache",
                 "endpoint": self.clear_cache_api,
                 "methods": ["POST"],
                 "auth": "bear",

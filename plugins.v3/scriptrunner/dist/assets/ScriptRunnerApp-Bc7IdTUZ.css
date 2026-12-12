@@ -1,0 +1,34 @@
+
+.scriptrunner-toolbar[data-v-d6546014] {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgb(var(--v-theme-surface));
+}
+.script-editor[data-v-d6546014] textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  line-height: 1.45;
+}
+.task-title[data-v-d6546014] {
+  max-width: min(420px, 60vw);
+}
+.record-meta[data-v-d6546014] {
+  font-size: 0.82rem;
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.record-summary[data-v-d6546014] {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.record-detail[data-v-d6546014] {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
