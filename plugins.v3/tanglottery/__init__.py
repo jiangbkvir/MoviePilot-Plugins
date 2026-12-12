@@ -26,7 +26,7 @@ class TangLottery(_PluginBase):
     plugin_name = "不可躺自动抽奖助手"
     plugin_desc = "按每日目标次数自动拆解并执行不可躺抽奖。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "3.1.0"
+    plugin_version = "3.1.1"
     plugin_author = "jiangbkvir,bfjy"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "tanglottery_"
@@ -132,8 +132,7 @@ class TangLottery(_PluginBase):
         ]
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        site_cookie = self.__get_site_cookie()
-        cookie_value = self._cookie or site_cookie or ""
+        cookie_value = self._cookie or ""
         return [
             {
                 "component": "VForm",

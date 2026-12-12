@@ -133,6 +133,16 @@ class TangLotteryPostSpinTest(unittest.TestCase):
             self.plugin_class._TangLottery__extract_number_near_label(text, "单次消耗")
         )
 
+    def test_form_does_not_pin_site_cookie(self):
+        self.plugin._cookie = ""
+        self.plugin._enabled = True
+        self.plugin._target_count = 100
+        self.plugin._cron = "10 2 * * *"
+        self.plugin._notify = True
+        self.plugin._TangLottery__get_site_cookie = lambda: "c_secure_pass=site-cookie"
+        _, model = self.plugin.get_form()
+        self.assertEqual("", model["cookie"])
+
 
 class TangLotteryReconcileTest(unittest.TestCase):
     @classmethod
