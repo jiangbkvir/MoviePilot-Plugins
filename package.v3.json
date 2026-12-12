@@ -29,14 +29,15 @@
   },
   "TangLottery": {
     "name": "不可躺自动抽奖助手",
-    "description": "按每日目标次数自动拆解并执行不可躺抽奖。",
+    "description": "按每日目标或服务端剩余次数自动拆解并执行不可躺抽奖。",
     "labels": "站点,自动化",
-    "version": "3.1.1",
+    "version": "3.1.2",
     "icon": "Moviepilot_A.png",
     "author": "jiangbkvir,bfjy",
     "level": 1,
     "system_version": ">=3.0.0",
     "history": {
+      "v3.1.2": "新增自动抽满，按服务端返回的剩余次数和单批上限动态抽满；移除插件 Cookie 配置，执行时始终读取站点管理中的不可躺 Cookie。",
       "v3.1.1": "修正单次消耗解析，并避免配置页回填站点 Cookie 导致 Cookie 固化失效。",
       "v3.1.0": "重构抽奖执行流程：增加认证预检、服务器剩余次数校准、错误分类、超时结果对账和可中断等待，降低重复扣费风险。",
       "v3.0.0": "迁移到 MoviePilot V3 插件 SDK，移除旧版插件 API 与事件注册方式。",

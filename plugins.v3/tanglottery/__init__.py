@@ -24,9 +24,9 @@ urllib3.disable_warnings(InsecureRequestWarning)
 
 class TangLottery(_PluginBase):
     plugin_name = "不可躺自动抽奖助手"
-    plugin_desc = "按每日目标次数自动拆解并执行不可躺抽奖。"
+    plugin_desc = "按每日目标或服务端剩余次数自动拆解并执行不可躺抽奖。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "3.1.1"
+    plugin_version = "3.1.2"
     plugin_author = "jiangbkvir,bfjy"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "tanglottery_"
@@ -48,8 +48,8 @@ class TangLottery(_PluginBase):
     MAX_RATE_LIMIT_RETRIES = 5
 
     _enabled = False
-    _cookie = ""
     _target_count = 100
+    _auto_max = False
     _cron = "10 2 * * *"
     _notify = True
     _run_once = False
@@ -58,10 +58,9 @@ class TangLottery(_PluginBase):
 
     def init_plugin(self, config: dict = None):
         config = config or {}
-        site_cookie = self.__get_site_cookie()
         self._enabled = bool(config.get("enabled", False))
-        self._cookie = (config.get("cookie") or site_cookie or "").strip()
         self._target_count = self.__safe_int(config.get("target_count"), 100, min_value=1)
+        self._auto_max = bool(config.get("auto_max", False))
         self._cron = (config.get("cron") or "10 2 * * *").strip()
         self._notify = bool(config.get("notify", True))
         self._run_once = bool(config.get("run_once", False))
@@ -69,14 +68,15 @@ class TangLottery(_PluginBase):
         self.__recover_interrupted_task()
         logger.info(
             f"不可躺自动抽奖助手初始化完成：enabled={self._enabled}, "
-            f"target_count={self._target_count}, cron={self._cron}, notify={self._notify}"
+            f"target_count={self._target_count}, auto_max={self._auto_max}, "
+            f"cron={self._cron}, notify={self._notify}"
         )
         if self._run_once:
             self._run_once = False
             self.update_config({
                 "enabled": self._enabled,
-                "cookie": self._cookie,
                 "target_count": self._target_count,
+                "auto_max": self._auto_max,
                 "cron": self._cron,
                 "notify": self._notify,
                 "run_once": False
@@ -132,7 +132,6 @@ class TangLottery(_PluginBase):
         ]
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        cookie_value = self._cookie or ""
         return [
             {
                 "component": "VForm",
@@ -147,6 +146,20 @@ class TangLottery(_PluginBase):
                                     {
                                         "component": "VSwitch",
                                         "props": {"model": "enabled", "label": "启用插件"}
+                                    }
+                                ]
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "auto_max",
+                                            "label": "自动抽满",
+                                            "hint": "开启后忽略每日目标，自动以服务端今日剩余次数为准"
+                                        }
                                     }
                                 ]
                             },
@@ -190,7 +203,7 @@ class TangLottery(_PluginBase):
                                             "label": "每日目标总次数",
                                             "type": "number",
                                             "min": 1,
-                                            "hint": "每天计划抽奖次数，单次接口最多 100 次，大于 100 会自动拆分"
+                                            "hint": "关闭自动抽满时生效；单次接口最多 100 次，大于 100 会自动拆分"
                                         }
                                     }
                                 ]
@@ -210,34 +223,13 @@ class TangLottery(_PluginBase):
                                 ]
                             }
                         ]
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VTextarea",
-                                        "props": {
-                                            "model": "cookie",
-                                            "label": "不可躺 Cookie",
-                                            "rows": 3,
-                                            "placeholder": "填写包含 c_secure_pass 的完整 Cookie",
-                                            "hint": "留空时读取站点管理中的 不可躺 Cookie；填写后仅本插件使用，不会修改站点 Cookie"
-                                        }
-                                    }
-                                ]
-                            }
-                        ]
                     }
                 ]
             }
         ], {
             "enabled": self._enabled,
-            "cookie": cookie_value,
             "target_count": self._target_count,
+            "auto_max": self._auto_max,
             "cron": self._cron,
             "notify": self._notify,
             "run_once": False
@@ -456,7 +448,7 @@ class TangLottery(_PluginBase):
             return {"status": "running", "message": "已有抽奖任务正在执行"}
         self._stop_event.clear()
         try:
-            cookie = (self._cookie or self.__get_site_cookie() or "").strip()
+            cookie = (self.__get_site_cookie() or "").strip()
             if not self.__has_cookie(cookie):
                 logger.warning("抽奖任务终止：缺少包含 c_secure_pass 的 不可躺 Cookie")
                 result = self.__new_result(
@@ -498,7 +490,16 @@ class TangLottery(_PluginBase):
                 self.__finish_task(result)
                 return result
 
-            target_count = min(original_target_count, int(available_count))
+            server_batch_max = self.__safe_int(
+                preflight.get("max_batch_count"),
+                self.MAX_BATCH_COUNT,
+                min_value=1,
+                max_value=self.MAX_BATCH_COUNT
+            )
+            if self._auto_max:
+                target_count = int(available_count)
+            else:
+                target_count = min(original_target_count, int(available_count))
             if target_count <= 0:
                 logger.info("抽奖任务结束：服务器显示今日剩余次数为 0")
                 result = self.__new_result(
@@ -511,17 +512,23 @@ class TangLottery(_PluginBase):
                 self.__finish_task(result)
                 return result
 
-            planned_counts = self.__build_plan(target_count)
+            planned_counts = self.__build_plan(target_count, server_batch_max)
             cost_per_draw = self.__safe_int(
                 preflight.get("cost_per_draw_value"), 0, min_value=0
             )
             logger.info(
                 f"抽奖任务计划：原始目标={original_target_count}，服务器剩余={available_count}，"
-                f"本次目标={target_count}，批次数={len(planned_counts)}，"
+                f"自动抽满={self._auto_max}，本次目标={target_count}，"
+                f"服务端单批上限={server_batch_max}，批次数={len(planned_counts)}，"
                 f"拆分计划={planned_counts}，单次消耗={cost_per_draw}"
             )
             adjust_message = ""
-            if target_count < original_target_count:
+            if self._auto_max:
+                adjust_message = (
+                    f"自动抽满已开启：服务器今日剩余 {available_count} 次，"
+                    f"本次目标 {target_count} 次。"
+                )
+            elif target_count < original_target_count:
                 adjust_message = (
                     f"服务器今日仅剩 {available_count} 次，目标已从 "
                     f"{original_target_count} 次缩减为 {target_count} 次。"
@@ -532,6 +539,8 @@ class TangLottery(_PluginBase):
             )
             result["original_target_count"] = original_target_count
             result["server_remaining"] = available_count
+            result["auto_max"] = self._auto_max
+            result["server_batch_max"] = server_batch_max
             result["user_bonus_after"] = preflight.get("current_magic") or "-"
             result["message"] = adjust_message or "认证预检完成，开始执行抽奖"
 
@@ -542,6 +551,8 @@ class TangLottery(_PluginBase):
                 "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "target_count": target_count,
                 "original_target_count": original_target_count,
+                "auto_max": self._auto_max,
+                "server_batch_max": server_batch_max,
                 "planned_counts": list(planned_counts),
                 "plan_index": 0,
                 "baseline_remaining": available_count,
@@ -560,14 +571,36 @@ class TangLottery(_PluginBase):
             remaining_count = int(available_count)
             current_magic = preflight.get("current_magic_value")
 
-            while plan_index < len(planned_counts):
+            while True:
                 if self._stop_event.is_set():
                     result["status"] = "interrupted"
                     result["message"] = "任务已被停止，当前批次未继续执行"
                     task_state["status"] = "interrupted"
                     break
 
-                count = planned_counts[plan_index]
+                if result.get("completed_count", 0) >= target_count:
+                    break
+                if remaining_count is not None and remaining_count <= 0:
+                    result["status"] = "quota_exhausted"
+                    result["message"] = "服务器今日剩余抽奖次数已用完"
+                    task_state["status"] = "quota_exhausted"
+                    break
+
+                count = min(
+                    server_batch_max,
+                    target_count - result.get("completed_count", 0)
+                )
+                if remaining_count is not None:
+                    count = min(count, remaining_count)
+                if count <= 0:
+                    result["status"] = "quota_exhausted"
+                    result["message"] = "服务器今日剩余抽奖次数已用完"
+                    task_state["status"] = "quota_exhausted"
+                    break
+                if plan_index < len(planned_counts):
+                    planned_counts[plan_index] = count
+                else:
+                    planned_counts.append(count)
                 before_remaining = remaining_count
                 before_magic = current_magic
                 task_state.update({
@@ -590,6 +623,14 @@ class TangLottery(_PluginBase):
                         data.get("draw_count"), len(data.get("results") or []), min_value=0
                     )
                     self.__merge_response(result, data, count)
+                    if draw_count <= 0:
+                        logger.warning(
+                            f"抽奖接口返回成功但未产生有效抽奖次数：请求 count={count}"
+                        )
+                        result["status"] = "protocol_failed"
+                        result["message"] = "抽奖接口返回成功，但未返回有效抽奖次数"
+                        task_state["status"] = "protocol_failed"
+                        break
                     if remaining_count is not None:
                         remaining_count = max(remaining_count - max(draw_count, 0), 0)
                     if data.get("user_bonus_after") is not None:
@@ -609,11 +650,15 @@ class TangLottery(_PluginBase):
                         "completed_count": result.get("completed_count", 0),
                         "batch_requests": result.get("batch_requests", 0),
                         "reconciled_count": result.get("reconciled_count", 0),
+                        "planned_counts": list(planned_counts),
                         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     })
                     self.__save_progress(result)
                     self.__save_task_state(task_state)
-                    if plan_index < len(planned_counts):
+                    if (
+                        result.get("completed_count", 0) < target_count
+                        and (remaining_count is None or remaining_count > 0)
+                    ):
                         if not self.__sleep_between_requests():
                             result["status"] = "interrupted"
                             result["message"] = "任务已被停止，剩余批次未执行"
@@ -771,7 +816,10 @@ class TangLottery(_PluginBase):
                             f"超时批次对账成功：count={count}，new_remaining={new_remaining}，"
                             f"new_magic={new_magic}"
                         )
-                        if plan_index < len(planned_counts):
+                        if (
+                            result.get("completed_count", 0) < target_count
+                            and (remaining_count is None or remaining_count > 0)
+                        ):
                             if not self.__sleep_between_requests():
                                 result["status"] = "interrupted"
                                 result["message"] = "任务已被停止，剩余批次未执行"
@@ -805,9 +853,12 @@ class TangLottery(_PluginBase):
                 break
 
             if result["status"] == "running":
-                if plan_index >= len(planned_counts):
+                if result.get("completed_count", 0) >= target_count:
                     result["status"] = "completed"
                     result["message"] = "抽奖任务完成"
+                elif remaining_count is not None and remaining_count <= 0:
+                    result["status"] = "quota_exhausted"
+                    result["message"] = "服务器今日剩余抽奖次数已用完"
                 else:
                     result["status"] = "interrupted"
                     result["message"] = "抽奖任务提前结束"
@@ -818,6 +869,9 @@ class TangLottery(_PluginBase):
                 "completed_count": result.get("completed_count", 0),
                 "batch_requests": result.get("batch_requests", 0),
                 "reconciled_count": result.get("reconciled_count", 0),
+                "planned_counts": list(planned_counts),
+                "auto_max": self._auto_max,
+                "server_batch_max": server_batch_max,
                 "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             })
             self.__save_task_state(task_state)
@@ -1040,13 +1094,14 @@ class TangLottery(_PluginBase):
             "cost_per_draw": "-",
             "cost_per_draw_value": None,
             "remaining_count": None,
+            "max_batch_count": None,
             "remaining_display": "-",
             "today_drawn": "-",
             "updated_at": now,
             "message": "",
             "error_kind": None
         }
-        cookie = (cookie or self._cookie or self.__get_site_cookie() or "").strip()
+        cookie = (cookie or self.__get_site_cookie() or "").strip()
         if not self.__has_cookie(cookie):
             info["message"] = "缺少 不可躺 Cookie，无法读取抽奖信息"
             info["error_kind"] = "config_error"
@@ -1154,11 +1209,25 @@ class TangLottery(_PluginBase):
             )
             return info
 
+        state = self.__extract_lottery_state(response.text or "")
         info["current_magic"] = self.__extract_magic_balance(plain_text)
         info["current_magic_value"] = self.__parse_number(info["current_magic"])
-        info["cost_per_draw"] = self.__extract_number_near_label(plain_text, "单次消耗")
-        info["cost_per_draw_value"] = self.__parse_number(info["cost_per_draw"])
-        info["remaining_count"] = self.__extract_remaining_count(plain_text)
+        if state:
+            state_remaining = self.__parse_number(state.get("dailyDrawRemaining"))
+            if state_remaining is not None:
+                info["remaining_count"] = max(int(state_remaining), 0)
+            state_batch_max = self.__parse_number(state.get("maxDrawCount"))
+            if state_batch_max is not None:
+                info["max_batch_count"] = max(int(state_batch_max), 1)
+            state_cost = self.__parse_number(state.get("costPerDraw"))
+            if state_cost is not None:
+                info["cost_per_draw_value"] = state_cost
+                info["cost_per_draw"] = self.__format_number(state_cost)
+        if info["cost_per_draw_value"] is None:
+            info["cost_per_draw"] = self.__extract_number_near_label(plain_text, "单次消耗")
+            info["cost_per_draw_value"] = self.__parse_number(info["cost_per_draw"])
+        if info["remaining_count"] is None:
+            info["remaining_count"] = self.__extract_remaining_count(plain_text)
         info["remaining_display"] = (
             str(info["remaining_count"]) if info["remaining_count"] is not None else "-"
         )
@@ -1432,11 +1501,12 @@ class TangLottery(_PluginBase):
         ])
 
     @classmethod
-    def __build_plan(cls, target_count: int) -> List[int]:
+    def __build_plan(cls, target_count: int, batch_size: int = None) -> List[int]:
         target_count = max(int(target_count or 0), 1)
-        full_batches = target_count // cls.MAX_BATCH_COUNT
-        remainder = target_count % cls.MAX_BATCH_COUNT
-        plan = [cls.MAX_BATCH_COUNT] * full_batches
+        batch_size = max(min(int(batch_size or cls.MAX_BATCH_COUNT), cls.MAX_BATCH_COUNT), 1)
+        full_batches = target_count // batch_size
+        remainder = target_count % batch_size
+        plan = [batch_size] * full_batches
         if remainder:
             plan.append(remainder)
         return plan or [1]
@@ -1540,10 +1610,12 @@ class TangLottery(_PluginBase):
         original_line = ""
         if original_target and original_target != result.get("target_count"):
             original_line = f"（原始目标 {original_target} 次）"
+        auto_line = "，自动抽满" if result.get("auto_max") else ""
+        batch_max = result.get("server_batch_max") or self.MAX_BATCH_COUNT
         text = (
-            f"任务概况：目标抽奖 {result.get('target_count')} 次，"
+            f"任务概况：目标抽奖 {result.get('target_count')} 次{auto_line}，"
             f"实际完成 {result.get('completed_count')} 次{original_line}。\n"
-            f"拆解详情：共请求 {result.get('batch_requests')} 批，每批最多 {self.MAX_BATCH_COUNT} 次。\n"
+            f"拆解详情：共请求 {result.get('batch_requests')} 批，每批最多 {batch_max} 次。\n"
             f"魔力统计：总消耗 {result.get('total_cost')}，奖励 {result.get('bonus')}，"
             f"折算 {result.get('compensated_bonus')}，剩余 {result.get('user_bonus_after')}。\n"
             f"服务器剩余次数：{result.get('server_remaining')}；"
@@ -1677,6 +1749,23 @@ class TangLottery(_PluginBase):
         return ""
 
     @staticmethod
+    def __extract_lottery_state(content: str) -> Dict[str, Any]:
+        for text in [content or "", unescape(content or "")]:
+            marker = text.find("window.qqbotLotteryState")
+            if marker < 0:
+                continue
+            start = text.find("{", marker)
+            if start < 0:
+                continue
+            try:
+                state, _ = json.JSONDecoder().raw_decode(text[start:])
+            except ValueError:
+                continue
+            if isinstance(state, dict):
+                return state
+        return {}
+
+    @staticmethod
     def __html_to_text(content: str) -> str:
         text = re.sub(r"<(script|style).*?</\1>", " ", content, flags=re.IGNORECASE | re.DOTALL)
         text = re.sub(r"<[^>]+>", " ", text)
@@ -1766,6 +1855,8 @@ class TangLottery(_PluginBase):
             "target_count": target_count,
             "planned_batches": planned_batches,
             "original_target_count": target_count,
+            "auto_max": False,
+            "server_batch_max": TangLottery.MAX_BATCH_COUNT,
             "completed_count": 0,
             "batch_requests": 0,
             "reconciled_count": 0,

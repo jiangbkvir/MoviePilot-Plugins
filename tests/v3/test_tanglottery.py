@@ -133,15 +133,18 @@ class TangLotteryPostSpinTest(unittest.TestCase):
             self.plugin_class._TangLottery__extract_number_near_label(text, "单次消耗")
         )
 
-    def test_form_does_not_pin_site_cookie(self):
-        self.plugin._cookie = ""
+    def test_form_uses_site_cookie_and_exposes_auto_max(self):
         self.plugin._enabled = True
         self.plugin._target_count = 100
+        self.plugin._auto_max = True
         self.plugin._cron = "10 2 * * *"
         self.plugin._notify = True
-        self.plugin._TangLottery__get_site_cookie = lambda: "c_secure_pass=site-cookie"
-        _, model = self.plugin.get_form()
-        self.assertEqual("", model["cookie"])
+        form, model = self.plugin.get_form()
+        self.assertNotIn("cookie", model)
+        self.assertTrue(model["auto_max"])
+        serialized = repr(form)
+        self.assertNotIn("'model': 'cookie'", serialized)
+        self.assertIn("'model': 'auto_max'", serialized)
 
 
 class TangLotteryReconcileTest(unittest.TestCase):
@@ -185,6 +188,55 @@ class TangLotteryReconcileTest(unittest.TestCase):
         self.assertEqual("stopped", state)
 
 
+class TangLotteryInfoTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_plugin_module()
+        cls.plugin_class = cls.module.TangLottery
+
+    def setUp(self):
+        self.plugin = object.__new__(self.plugin_class)
+
+    def fetch(self, html):
+        response = FakeResponse(status_code=200, text=html)
+        with patch.object(self.module.requests, "get", return_value=response):
+            return self.plugin._TangLottery__fetch_lottery_info(
+                "c_secure_pass=valid-cookie"
+            )
+
+    def test_lottery_state_is_preferred(self):
+        info = self.fetch(
+            "<div>当前魔力：1000 今天还可以抽 90 次 单次消耗：999</div>"
+            "<script>window.qqbotLotteryState = "
+            '{"dailyDrawRemaining":500,"maxDrawCount":50,"costPerDraw":20000};'
+            "</script>"
+        )
+        self.assertIsNone(info["error_kind"])
+        self.assertEqual(500, info["remaining_count"])
+        self.assertEqual(50, info["max_batch_count"])
+        self.assertEqual(20000, info["cost_per_draw_value"])
+        self.assertEqual("20000", info["cost_per_draw"])
+
+    def test_page_text_is_fallback_when_state_missing(self):
+        info = self.fetch(
+            "<div>当前魔力：1000 今天还可以抽 7 次 单次消耗：20</div>"
+        )
+        self.assertIsNone(info["error_kind"])
+        self.assertEqual(7, info["remaining_count"])
+        self.assertIsNone(info["max_batch_count"])
+        self.assertEqual(20, info["cost_per_draw_value"])
+
+    def test_page_text_is_fallback_when_state_invalid(self):
+        info = self.fetch(
+            "<div>当前魔力：1000 今天还可以抽 3 次 单次消耗：10</div>"
+            "<script>window.qqbotLotteryState = {broken};</script>"
+        )
+        self.assertIsNone(info["error_kind"])
+        self.assertEqual(3, info["remaining_count"])
+        self.assertIsNone(info["max_batch_count"])
+        self.assertEqual(10, info["cost_per_draw_value"])
+
+
 class TangLotteryTaskTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -193,11 +245,14 @@ class TangLotteryTaskTest(unittest.TestCase):
 
     def setUp(self):
         self.plugin = object.__new__(self.plugin_class)
-        self.plugin._cookie = "c_secure_pass=ok"
         self.plugin._target_count = 100
+        self.plugin._auto_max = False
         self.plugin._notify = False
         self.plugin._lock = self.module.threading.Lock()
         self.plugin._stop_event = self.module.threading.Event()
+        self.plugin._TangLottery__get_site_cookie = (
+            lambda: "c_secure_pass=ok"
+        )
         self.plugin.save_data = lambda key, value: None
         self.plugin.get_data = lambda key: None
         self.plugin._TangLottery__save_progress = lambda result: None
@@ -205,10 +260,11 @@ class TangLotteryTaskTest(unittest.TestCase):
         self.plugin._TangLottery__sleep_between_requests = lambda: True
         self.plugin._TangLottery__wait = lambda seconds: True
 
-    def preflight(self, remaining=100, magic=1000, cost=10):
+    def preflight(self, remaining=100, magic=1000, cost=10, batch_max=100):
         return {
             "error_kind": None,
             "remaining_count": remaining,
+            "max_batch_count": batch_max,
             "remaining_display": str(remaining),
             "current_magic": str(magic),
             "current_magic_value": magic,
@@ -223,6 +279,21 @@ class TangLotteryTaskTest(unittest.TestCase):
                 lambda count, before_remaining, before_magic, cookie="": reconciles.pop(0)
             )
         return self.plugin.run_lottery_task()
+
+    def run_task_recording_counts(self, preflight):
+        counts = []
+        self.plugin._TangLottery__preflight = lambda cookie: preflight
+
+        def record_spin(count, cookie):
+            counts.append(count)
+            return {
+                "kind": None,
+                "message": "",
+                "data": {"draw_count": count, "results": []}
+            }
+
+        self.plugin._TangLottery__post_spin = record_spin
+        return self.plugin.run_lottery_task(), counts
 
     def test_preflight_auth_failure_does_not_draw(self):
         result = self.run_task(
@@ -314,6 +385,75 @@ class TangLotteryTaskTest(unittest.TestCase):
         result = self.run_task(self.preflight(remaining=200), spins)
         self.assertEqual("interrupted", result["status"])
         self.assertEqual(100, result["completed_count"])
+
+    def test_auto_max_is_capped_by_server_remaining(self):
+        self.plugin._target_count = 2000
+        self.plugin._auto_max = True
+        result, counts = self.run_task_recording_counts(
+            self.preflight(remaining=500, batch_max=100)
+        )
+        self.assertEqual("completed", result["status"])
+        self.assertTrue(result["auto_max"])
+        self.assertEqual(500, result["target_count"])
+        self.assertEqual(500, result["completed_count"])
+        self.assertEqual([100, 100, 100, 100, 100], counts)
+
+    def test_batch_never_exceeds_server_batch_max(self):
+        self.plugin._target_count = 2000
+        self.plugin._auto_max = True
+        result, counts = self.run_task_recording_counts(
+            self.preflight(remaining=500, batch_max=50)
+        )
+        self.assertEqual("completed", result["status"])
+        self.assertEqual(500, result["completed_count"])
+        self.assertEqual(10, len(counts))
+        self.assertTrue(all(count == 50 for count in counts))
+
+    def test_manual_target_is_not_exceeded(self):
+        self.plugin._target_count = 100
+        self.plugin._auto_max = False
+        result, counts = self.run_task_recording_counts(
+            self.preflight(remaining=500, batch_max=100)
+        )
+        self.assertEqual("completed", result["status"])
+        self.assertEqual(100, result["completed_count"])
+        self.assertEqual([100], counts)
+
+    def test_quota_message_shrinks_batch_without_exceeding_remaining(self):
+        self.plugin._target_count = 2000
+        self.plugin._auto_max = True
+        counts = []
+
+        def spin(count, cookie):
+            counts.append(count)
+            if len(counts) == 1:
+                return {
+                    "kind": "quota_exhausted",
+                    "message": "今天最多可抽奖 100 次，当前已抽 50 次，剩余 50 次。"
+                }
+            return {
+                "kind": None,
+                "message": "",
+                "data": {"draw_count": count, "results": []}
+            }
+
+        self.plugin._TangLottery__preflight = (
+            lambda cookie: self.preflight(remaining=80, batch_max=100)
+        )
+        self.plugin._TangLottery__post_spin = spin
+        result = self.plugin.run_lottery_task()
+        self.assertEqual([80, 50], counts)
+        self.assertEqual(50, result["completed_count"])
+        self.assertEqual("quota_exhausted", result["status"])
+
+    def test_runtime_ignores_legacy_plugin_cookie(self):
+        self.plugin._cookie = "c_secure_pass=old-plugin-cookie"
+        self.plugin._TangLottery__get_site_cookie = lambda: ""
+        self.plugin._TangLottery__preflight = (
+            lambda cookie: self.fail("无站点 Cookie 时不应发起认证预检")
+        )
+        result = self.plugin.run_lottery_task()
+        self.assertEqual("config_error", result["status"])
 
 
 if __name__ == "__main__":
