@@ -12,7 +12,6 @@
 | `TangLottery` | 不可躺自动抽奖助手 | `3.1.0` | 自动拆解不可躺抽奖任务，支持认证预检、结果对账和错误分类。 |
 | `ForumRssMonitor` | 论坛动态监控 | `3.0.0` | 监控论坛 RSS/Atom 动态和蜂巢 API，推送最近 24 小时新帖。 |
 | `PlayletLottery` | PlayLet自动抽奖助手 | `3.0.0` | 按每日目标次数自动拆解并执行 PlayLet 抽奖。 |
-| `ScriptRunner` | 定时脚本运行 | `3.0.0` | 按 cron 执行 Python 脚本或 curl 接口任务，并记录结果和通知。 |
 
 ## 仓库结构
 
@@ -24,7 +23,6 @@ MoviePilot-Plugins/
 │   ├── forumrssmonitor/
 │   ├── ggptmedalbuyer/
 │   ├── playletlottery/
-│   ├── scriptrunner/
 │   ├── tanglottery/
 │   └── uncrossseedchecker/
 └── tests/v3/                      # V3 聚焦测试

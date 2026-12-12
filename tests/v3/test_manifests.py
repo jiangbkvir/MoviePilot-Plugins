@@ -45,7 +45,6 @@ class ManifestTest(unittest.TestCase):
                 "ForumRssMonitor",
                 "GGPTMedalBuyer",
                 "PlayletLottery",
-                "ScriptRunner",
                 "TangLottery",
                 "UnCrossSeedChecker",
             },

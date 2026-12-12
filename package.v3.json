@@ -81,19 +81,5 @@
       "v1.0.1": "优化详情页抽奖信息实时读取、抽奖接口日志和失败重试策略。",
       "v1.0.0": "新增 PlayLet 智能拆解自动抽奖、收益统计和奖品名称汇总。"
     }
-  },
-  "ScriptRunner": {
-    "name": "定时脚本运行",
-    "description": "按 cron 定时执行 Python 脚本或 curl 接口任务，并记录摘要和推送通知。",
-    "labels": "工具,自动化",
-    "version": "3.0.0",
-    "icon": "Moviepilot_A.png",
-    "author": "jiangbkvir",
-    "level": 1,
-    "release": true,
-    "system_version": ">=3.0.0",
-    "history": {
-      "v3.0.0": "新增 Python 脚本与 curl 接口定时任务管理、Vue 配置页面、执行历史和通知。"
-    }
   }
 }
