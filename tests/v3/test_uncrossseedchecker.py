@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -187,6 +188,169 @@ class FingerprintTest(UnCrossSeedCheckerBaseTest):
         self.assertEqual("/qb/backup", config["torrentpaths"])
         self.assertEqual(2.0, config["min_size"])
         self.assertEqual(self.module.DEFAULT_QUERY_GAP, config["query_gap"])
+
+
+class TorrentDirectorySelectionTest(UnCrossSeedCheckerBaseTest):
+    def test_torrentpath_field_key_roundtrip(self):
+        for name in ("qBittorrent", "dockerTr", "下载 器"):
+            key = self.module.torrentpath_field_key(
+                self.module.TORRENT_DIR_SELECT_PREFIX, name
+            )
+            self.assertEqual(
+                name,
+                self.module.decode_torrentpath_field_key(
+                    self.module.TORRENT_DIR_SELECT_PREFIX, key
+                ),
+            )
+
+    def test_discover_torrent_directories(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            torrents = root / "torrents"
+            torrents.mkdir()
+            (torrents / "a.torrent").write_bytes(b"a")
+            (torrents / "b.TORRENT").write_bytes(b"b")
+            nested = root / "nested" / "backup"
+            nested.mkdir(parents=True)
+            (nested / "c.torrent").write_bytes(b"c")
+            empty = root / "empty"
+            empty.mkdir()
+
+            result = self.module.discover_torrent_directories(
+                extra_paths=[str(empty)],
+                roots=[str(root)],
+                max_depth=4,
+                use_cache=False,
+            )
+            counts = {item["path"]: item["count"] for item in result}
+            self.assertEqual(2, counts[str(torrents)])
+            self.assertEqual(1, counts[str(nested)])
+            self.assertEqual(0, counts[str(empty)])
+
+            missing = root / "missing"
+            result = self.module.discover_torrent_directories(
+                extra_paths=[str(missing)],
+                roots=[str(torrents)],
+                use_cache=False,
+            )
+            counts = {item["path"]: item["count"] for item in result}
+            self.assertEqual(-1, counts[str(missing)])
+
+    def test_merge_torrentpath_fields(self):
+        names = ["qBittorrent", "Transmission"]
+        select_qb = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_SELECT_PREFIX, "qBittorrent"
+        )
+        custom_qb = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_CUSTOM_PREFIX, "qBittorrent"
+        )
+        select_tr = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_SELECT_PREFIX, "Transmission"
+        )
+        custom_tr = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_CUSTOM_PREFIX, "Transmission"
+        )
+
+        merged = self.module.merge_torrentpath_fields(
+            {
+                "torrentpaths": "qBittorrent=/old/qb\nLegacy=/legacy/path",
+                select_qb: "/detected/qb",
+                custom_qb: "/ignored/custom",
+                select_tr: None,
+                custom_tr: "/manual/tr",
+            },
+            names,
+        )
+        mapping = self.module.parse_torrentpath_map(merged["torrentpaths"], names)
+        self.assertEqual(
+            {
+                "qBittorrent": "/detected/qb",
+                "Legacy": "/legacy/path",
+                "Transmission": "/manual/tr",
+            },
+            mapping,
+        )
+
+        cleared = self.module.merge_torrentpath_fields(
+            {
+                "torrentpaths": "qBittorrent=/old/qb",
+                select_qb: None,
+                custom_qb: "",
+            },
+            names,
+        )
+        self.assertEqual(
+            {},
+            self.module.parse_torrentpath_map(cleared["torrentpaths"], names),
+        )
+
+    def test_form_builds_torrent_directory_selectors(self):
+        plugin = object.__new__(self.plugin_class)
+        plugin._downloader_options = [
+            {"title": "qBittorrent", "value": "qBittorrent"},
+        ]
+        plugin._torrentpaths = (
+            "qBittorrent=/detected/torrents\nLegacy=/legacy/path"
+        )
+        plugin._enabled = False
+        plugin._notify = True
+        plugin._downloaders = ["qBittorrent"]
+        plugin._sites = []
+        plugin._min_size = 0
+        plugin._cron = ""
+        plugin._query_gap = self.module.DEFAULT_QUERY_GAP
+
+        select_key = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_SELECT_PREFIX, "qBittorrent"
+        )
+        custom_key = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_CUSTOM_PREFIX, "qBittorrent"
+        )
+        with patch.object(
+                self.module,
+                "discover_torrent_directories",
+                return_value=[{"path": "/detected/torrents", "count": 3}],
+        ):
+            form, defaults = plugin.get_form()
+
+        text = str(form)
+        self.assertIn("qBittorrent 种子目录", text)
+        self.assertIn("qBittorrent 自定义目录", text)
+        self.assertIn("/detected/torrents（3 个 .torrent）", text)
+        self.assertIn("其他下载器目录映射（高级）", text)
+        self.assertEqual("/detected/torrents", defaults[select_key])
+        self.assertEqual("", defaults[custom_key])
+        self.assertEqual("Legacy=/legacy/path", defaults["torrentpaths"])
+        self.assertNotIn("qBittorrent=/detected/torrents", defaults["torrentpaths"])
+
+    def test_form_prefills_custom_path_when_not_detected(self):
+        plugin = object.__new__(self.plugin_class)
+        plugin._downloader_options = [
+            {"title": "Transmission", "value": "Transmission"},
+        ]
+        plugin._torrentpaths = "Transmission=/manual/transmission"
+        plugin._enabled = False
+        plugin._notify = True
+        plugin._downloaders = ["Transmission"]
+        plugin._sites = []
+        plugin._min_size = 0
+        plugin._cron = ""
+        plugin._query_gap = self.module.DEFAULT_QUERY_GAP
+        select_key = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_SELECT_PREFIX, "Transmission"
+        )
+        custom_key = self.module.torrentpath_field_key(
+            self.module.TORRENT_DIR_CUSTOM_PREFIX, "Transmission"
+        )
+        with patch.object(
+                self.module,
+                "discover_torrent_directories",
+                return_value=[],
+        ):
+            _, defaults = plugin.get_form()
+
+        self.assertIsNone(defaults[select_key])
+        self.assertEqual("/manual/transmission", defaults[custom_key])
 
 
 class SiteResponseTest(UnCrossSeedCheckerBaseTest):

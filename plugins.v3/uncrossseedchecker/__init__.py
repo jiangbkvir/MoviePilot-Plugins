@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import os
 import re
 import threading
 import time
@@ -30,6 +32,39 @@ ALL_SITES_OPTION_TITLE = "全部启用站点（全选）"
 FLUX_SITE_NAMES = {"好学", "FluxTorrent"}
 FLUX_TOKEN_PREFIX = "fxo_"
 HDCHINA_API_URL = "https://api.hdwing.org/v1/comp/pieces-hash"
+TORRENT_DIR_SELECT_PREFIX = "torrentdir_select_"
+TORRENT_DIR_CUSTOM_PREFIX = "torrentdir_custom_"
+TORRENT_DIR_SCAN_ROOTS = (
+    "/config",
+    "/downloads",
+    "/data",
+    "/qbittorrent",
+    "/transmission",
+    "/media",
+    "/local-plugins",
+)
+TORRENT_DIR_SCAN_SKIP = {
+    "proc",
+    "sys",
+    "dev",
+    "usr",
+    "bin",
+    "sbin",
+    "lib",
+    "lib64",
+    "etc",
+    "var",
+    "boot",
+    "run",
+    "tmp",
+    "__pycache__",
+    "node_modules",
+}
+TORRENT_DIR_SCAN_MAX_DEPTH = 3
+TORRENT_DIR_SCAN_MAX_ENTRIES = 400
+TORRENT_DIR_SCAN_MAX_OPTIONS = 100
+TORRENT_DIR_CACHE_TTL = 60
+_TORRENT_DIR_CACHE: Dict[Tuple[Any, ...], Tuple[float, List[dict]]] = {}
 
 SITE_STATUS_LABELS = {
     "ok": "查询完成",
@@ -418,6 +453,204 @@ def parse_torrentpath_map(value: str, downloaders: List[str]) -> Dict[str, str]:
     return result
 
 
+def serialize_torrentpath_map(mapping: Dict[str, str]) -> str:
+    """把目录映射序列化成“下载器名=目录”文本。"""
+    return "\n".join(
+        f"{name}={path}"
+        for name, path in mapping.items()
+        if str(name).strip() and str(path).strip()
+    )
+
+
+def torrentpath_field_key(prefix: str, downloader_name: str) -> str:
+    """生成可逆的下载器目录表单字段名。"""
+    token = base64.urlsafe_b64encode(
+        str(downloader_name or "").encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    return f"{prefix}{token}"
+
+
+def decode_torrentpath_field_key(prefix: str, key: str) -> Optional[str]:
+    """从表单字段名还原下载器名称。"""
+    value = str(key or "")
+    if not value.startswith(prefix):
+        return None
+    token = value[len(prefix):]
+    try:
+        padding = "=" * (-len(token) % 4)
+        return base64.urlsafe_b64decode(token + padding).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _normalize_scan_path(value: Any) -> str:
+    """规范化目录字符串，避免同一路径生成重复选项。"""
+    return os.path.normpath(str(value or "").strip())
+
+
+def _skip_scan_dir(name: str) -> bool:
+    """跳过隐藏目录和系统目录，控制目录扫描开销。"""
+    value = str(name or "")
+    return not value or value.startswith(".") or value in TORRENT_DIR_SCAN_SKIP
+
+
+def _count_torrent_files(directory: Path) -> int:
+    """统计目录第一层的 .torrent 文件数量。"""
+    try:
+        with os.scandir(str(directory)) as entries:
+            return sum(
+                1 for entry in entries
+                if entry.is_file(follow_symlinks=False)
+                and entry.name.lower().endswith(".torrent")
+            )
+    except OSError:
+        return 0
+
+
+def discover_torrent_directories(
+        extra_paths: Optional[List[str]] = None,
+        roots: Optional[List[str]] = None,
+        max_depth: int = TORRENT_DIR_SCAN_MAX_DEPTH,
+        max_entries: int = TORRENT_DIR_SCAN_MAX_ENTRIES,
+        max_options: int = TORRENT_DIR_SCAN_MAX_OPTIONS,
+        use_cache: bool = True,
+) -> List[dict]:
+    """扫描常见挂载目录，返回包含 .torrent 文件的目录及数量。"""
+    extras = [
+        _normalize_scan_path(path)
+        for path in (extra_paths or [])
+        if str(path or "").strip()
+    ]
+    scan_roots = [str(root) for root in (roots or TORRENT_DIR_SCAN_ROOTS)]
+    cache_key = (
+        tuple(scan_roots),
+        tuple(extras),
+        int(max_depth),
+        int(max_entries),
+        int(max_options),
+    )
+    now = time.time()
+    if use_cache:
+        cached = _TORRENT_DIR_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return [dict(item) for item in cached[1]]
+
+    candidates: List[Path] = []
+    seen_roots = set()
+    for root in scan_roots:
+        path = Path(root)
+        normalized = _normalize_scan_path(path)
+        if path.is_dir() and normalized not in seen_roots:
+            seen_roots.add(normalized)
+            candidates.append(path)
+    try:
+        for entry in Path("/").iterdir():
+            if not entry.is_dir() or not os.path.ismount(str(entry)):
+                continue
+            normalized = _normalize_scan_path(entry)
+            if normalized in seen_roots or _skip_scan_dir(entry.name):
+                continue
+            seen_roots.add(normalized)
+            candidates.append(entry)
+    except OSError:
+        pass
+    for extra in extras:
+        path = Path(extra)
+        scan_path = path if path.is_dir() else path.parent
+        normalized = _normalize_scan_path(scan_path)
+        if scan_path.is_dir() and normalized not in seen_roots:
+            seen_roots.add(normalized)
+            candidates.append(scan_path)
+
+    found: Dict[str, int] = {}
+    visited = 0
+    stop = False
+    for root in candidates:
+        if stop:
+            break
+        root_text = str(root)
+        for current, dirnames, filenames in os.walk(
+                root_text, topdown=True, followlinks=False
+        ):
+            visited += 1
+            if visited > max_entries:
+                stop = True
+                break
+            current_path = _normalize_scan_path(current)
+            try:
+                depth = len(Path(current).relative_to(root).parts)
+            except ValueError:
+                depth = 0
+            dirnames[:] = sorted(
+                name for name in dirnames if not _skip_scan_dir(name)
+            )
+            if depth >= max_depth:
+                dirnames[:] = []
+            count = sum(
+                1 for name in filenames
+                if str(name).lower().endswith(".torrent")
+            )
+            if count:
+                found[current_path] = found.get(current_path, 0) + count
+                dirnames[:] = []
+
+    for extra in extras:
+        if extra in found:
+            continue
+        path = Path(extra)
+        found[extra] = _count_torrent_files(path) if path.is_dir() else -1
+
+    result = [
+        {"path": path, "count": count}
+        for path, count in sorted(
+            found.items(),
+            key=lambda item: (item[1] < 0, -item[1], item[0]),
+        )
+    ][:max(1, int(max_options))]
+    if use_cache:
+        _TORRENT_DIR_CACHE[cache_key] = (now + TORRENT_DIR_CACHE_TTL, result)
+    return [dict(item) for item in result]
+
+
+def build_torrent_directory_options(discovered: List[dict]) -> List[dict]:
+    """把扫描结果转换成 VSelect 选项。"""
+    options = []
+    for item in discovered or []:
+        path = str(item.get("path") or "")
+        if not path:
+            continue
+        count = int(item.get("count") or 0)
+        if count < 0:
+            title = f"{path}（路径不存在）"
+        elif count == 0:
+            title = f"{path}（未发现 .torrent）"
+        else:
+            title = f"{path}（{count} 个 .torrent）"
+        options.append({"title": title, "value": path})
+    return options
+
+
+def merge_torrentpath_fields(config: dict, downloader_names: List[str]) -> dict:
+    """把下载器目录下拉和自定义路径合并回 torrentpaths。"""
+    merged = dict(config or {})
+    names = [str(name) for name in downloader_names or [] if str(name).strip()]
+    mapping = parse_torrentpath_map(merged.get("torrentpaths"), names)
+    for name in names:
+        select_key = torrentpath_field_key(TORRENT_DIR_SELECT_PREFIX, name)
+        custom_key = torrentpath_field_key(TORRENT_DIR_CUSTOM_PREFIX, name)
+        if select_key not in merged and custom_key not in merged:
+            continue
+        selected = str(merged.get(select_key) or "").strip()
+        custom = str(merged.get(custom_key) or "").strip()
+        path = selected or custom
+        if path:
+            mapping[name] = path
+        else:
+            mapping.pop(name, None)
+    merged["torrentpaths"] = serialize_torrentpath_map(mapping)
+    return merged
+
+
 def _safe_number(value: Any, default: float) -> float:
     """把配置值转成数字。"""
     try:
@@ -466,7 +699,16 @@ class UnCrossSeedChecker(_PluginBase):
     def init_plugin(self, config: dict = None):
         """初始化配置、兼容旧字段并启动立即运行任务。"""
         active_sites = self.__active_sites()
-        normalized = normalize_config(config or {}, active_sites)
+        self._downloader_options = self.__build_downloader_options()
+        downloader_names = [
+            str(option.get("value"))
+            for option in self._downloader_options
+            if option.get("value")
+        ]
+        normalized = normalize_config(
+            merge_torrentpath_fields(config or {}, downloader_names),
+            active_sites,
+        )
         self._enabled = normalized["enabled"]
         self._notify = normalized["notify"]
         self._run_once = normalized["run_once"]
@@ -478,7 +720,6 @@ class UnCrossSeedChecker(_PluginBase):
         self._query_gap = float(normalized["query_gap"])
         self._stop_event = threading.Event()
         self._fingerprint_cache = {}
-        self._downloader_options = self.__build_downloader_options()
         self._site_options = self.__build_site_options(active_sites)
         self.__update_config()
         logger.info(
@@ -543,8 +784,123 @@ class UnCrossSeedChecker(_PluginBase):
             }
         ]
 
+    def __build_torrentpath_editor(self) -> Tuple[List[dict], Dict[str, Any]]:
+        """构建按下载器选择的种子目录编辑器。"""
+        downloader_names = [
+            str(option.get("value"))
+            for option in self._downloader_options
+            if option.get("value")
+        ]
+        mapping = parse_torrentpath_map(self._torrentpaths, downloader_names)
+        discovered = discover_torrent_directories(list(mapping.values()))
+        options = build_torrent_directory_options(discovered)
+        option_values = {str(item["value"]) for item in options}
+        known_names = set(downloader_names)
+        advanced_mapping = {
+            name: path
+            for name, path in mapping.items()
+            if name not in known_names
+        }
+        defaults: Dict[str, Any] = {
+            "torrentpaths": serialize_torrentpath_map(advanced_mapping),
+        }
+
+        if downloader_names:
+            detected_text = (
+                f"已自动检测到 {len(options)} 个候选种子目录。"
+                if options else "未自动检测到种子目录。"
+            )
+            alert_text = (
+                f"{detected_text}可优先从下拉框选择；未检测到时在“自定义目录”中填写"
+                " MoviePilot 容器内的绝对路径。目录选择优先于自定义路径。"
+            )
+        else:
+            alert_text = (
+                "暂未读取到可用下载器。请先添加 qBittorrent 或 Transmission，"
+                "保存后即可按下载器选择种子目录。"
+            )
+
+        rows: List[dict] = [{
+            "component": "VRow",
+            "content": [{
+                "component": "VCol",
+                "props": {"cols": 12},
+                "content": [{
+                    "component": "VAlert",
+                    "props": {
+                        "type": "info" if options else "warning",
+                        "variant": "tonal",
+                        "text": alert_text,
+                    },
+                }],
+            }],
+        }]
+        for name in downloader_names:
+            select_key = torrentpath_field_key(TORRENT_DIR_SELECT_PREFIX, name)
+            custom_key = torrentpath_field_key(TORRENT_DIR_CUSTOM_PREFIX, name)
+            current = mapping.get(name, "")
+            defaults[select_key] = current if current in option_values else None
+            defaults[custom_key] = (
+                current if current and current not in option_values else ""
+            )
+            rows.append({
+                "component": "VRow",
+                "content": [
+                    {
+                        "component": "VCol",
+                        "props": {"cols": 12, "md": 7},
+                        "content": [{
+                            "component": "VSelect",
+                            "props": {
+                                "model": select_key,
+                                "label": f"{name} 种子目录",
+                                "items": options,
+                                "clearable": True,
+                                "placeholder": "选择自动检测到的目录",
+                            },
+                        }],
+                    },
+                    {
+                        "component": "VCol",
+                        "props": {"cols": 12, "md": 5},
+                        "content": [{
+                            "component": "VTextField",
+                            "props": {
+                                "model": custom_key,
+                                "label": f"{name} 自定义目录",
+                                "placeholder": "容器内绝对路径",
+                                "hint": "左侧选择为空时使用",
+                            },
+                        }],
+                    },
+                ],
+            })
+
+        rows.append({
+            "component": "VRow",
+            "content": [{
+                "component": "VCol",
+                "props": {"cols": 12},
+                "content": [{
+                    "component": "VTextarea",
+                    "props": {
+                        "model": "torrentpaths",
+                        "label": "其他下载器目录映射（高级）",
+                        "rows": 2,
+                        "placeholder": "下载器名=/种子目录",
+                        "hint": (
+                            "仅用于上方未列出的下载器；上方同名下载器的目录选择"
+                            "会覆盖这里的映射"
+                        ),
+                    },
+                }],
+            }],
+        })
+        return rows, defaults
+
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """返回插件配置表单。"""
+        torrentpath_rows, torrentpath_defaults = self.__build_torrentpath_editor()
         return [
             {
                 "component": "VForm",
@@ -659,27 +1015,7 @@ class UnCrossSeedChecker(_PluginBase):
                             },
                         ],
                     },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VTextarea",
-                                        "props": {
-                                            "model": "torrentpaths",
-                                            "label": "种子文件目录",
-                                            "rows": 3,
-                                            "placeholder": "下载器名=/种子目录\n例如：qBittorrent=/qbittorrent/BT_backup",
-                                            "hint": "每行一个下载器；qB 文件缺失时自动尝试 export API，Transmission 必须提供目录",
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
+                    *torrentpath_rows,
                     {
                         "component": "VRow",
                         "content": [
@@ -715,6 +1051,7 @@ class UnCrossSeedChecker(_PluginBase):
             "min_size": self._min_size,
             "cron": self._cron,
             "query_gap": self._query_gap,
+            **torrentpath_defaults,
         }
 
     def get_page(self) -> List[dict]:
