@@ -25,6 +25,8 @@ PIECES_HASH_CHUNK_SIZE = 100
 DEFAULT_QUERY_GAP = 1.0
 DEFAULT_TIMEOUT = 15
 REQUEST_RETRY_TIMES = 2
+ALL_SITES_OPTION_VALUE = 0
+ALL_SITES_OPTION_TITLE = "全部启用站点（全选）"
 FLUX_SITE_NAMES = {"好学", "FluxTorrent"}
 FLUX_TOKEN_PREFIX = "fxo_"
 HDCHINA_API_URL = "https://api.hdwing.org/v1/comp/pieces-hash"
@@ -373,13 +375,16 @@ def normalize_config(config: dict, active_sites: List[Any]) -> Dict[str, Any]:
             normalized_sites.append(int(value))
         except (TypeError, ValueError):
             continue
+    normalized_sites = list(dict.fromkeys(normalized_sites))
+    if ALL_SITES_OPTION_VALUE in normalized_sites:
+        normalized_sites = [ALL_SITES_OPTION_VALUE]
 
     return {
         "enabled": bool(config.get("enabled", False)),
         "notify": bool(config.get("notify", True)),
         "run_once": bool(config.get("run_once", False)),
         "downloaders": list(dict.fromkeys(downloaders)),
-        "sites": list(dict.fromkeys(normalized_sites)),
+        "sites": normalized_sites,
         "torrentpaths": str(config.get("torrentpaths") or config.get("torrentpath") or "").strip(),
         "min_size": max(_safe_number(config.get("min_size"), 0), 0),
         "cron": str(config.get("cron") or "").strip(),
@@ -591,8 +596,11 @@ class UnCrossSeedChecker(_PluginBase):
                                             "multiple": True,
                                             "chips": True,
                                             "clearable": True,
-                                            "placeholder": "留空时查询全部启用且凭据可用的站点",
-                                            "hint": "只查询选定站点；无 Tracker passkey 或站点令牌的站点会明确标记",
+                                            "placeholder": "可选择“全部启用站点（全选）”，留空也查询全部",
+                                            "hint": (
+                                                "选择“全部启用站点（全选）”即查询所有启用站点；"
+                                                "无 Tracker passkey 或站点令牌的站点会明确标记"
+                                            ),
                                         },
                                     }
                                 ],
@@ -714,22 +722,89 @@ class UnCrossSeedChecker(_PluginBase):
         results = self.__get_results()
         if not results:
             return [self.__empty_page("暂无检查结果，请先运行一次未辅种检查。")]
-        items = results.get("items") or []
+        items = [self.__normalize_result_item(item) for item in (results.get("items") or [])]
         site_summary = results.get("site_summary") or []
-        stats = results.get("stats") or {}
-        gap_hashes = {
-            item.get("pieces_hash") for item in items
-            if int(item.get("missing_count") or 0) > 0
-            or int(item.get("unknown_count") or 0) > 0
-        }
-        gap_items = [item for item in items if item.get("pieces_hash") in gap_hashes]
-        covered_items = [item for item in items if item.get("pieces_hash") not in gap_hashes]
+        stats = dict(results.get("stats") or {})
+        stats.setdefault(
+            "crossseed_content_total",
+            sum(1 for item in items if int(item.get("crossseed_count") or 0) > 0),
+        )
+        stats.setdefault(
+            "upload_content_total",
+            sum(1 for item in items if int(item.get("upload_count") or 0) > 0),
+        )
+        crossseed_items = sorted(
+            [item for item in items if int(item.get("crossseed_count") or 0) > 0],
+            key=lambda item: (
+                -int(item.get("crossseed_count") or 0),
+                -int(item.get("size") or 0),
+                str(item.get("name") or ""),
+            ),
+        )
+        upload_items = sorted(
+            [item for item in items if int(item.get("upload_count") or 0) > 0],
+            key=lambda item: (
+                -int(item.get("upload_count") or 0),
+                -int(item.get("size") or 0),
+                str(item.get("name") or ""),
+            ),
+        )
+        unknown_items = sorted(
+            [item for item in items if int(item.get("unknown_count") or 0) > 0],
+            key=lambda item: (
+                -int(item.get("unknown_count") or 0),
+                -int(item.get("size") or 0),
+                str(item.get("name") or ""),
+            ),
+        )
         return [
             self.__build_stats_card(results, stats),
             self.__build_site_summary_card(site_summary),
-            self.__build_items_card(f"存在未覆盖站点 ({len(gap_items)})", gap_items),
-            self.__build_items_card(f"已被所有目标站点收录 ({len(covered_items)})", covered_items),
+            self.__build_items_card(
+                f"可辅种种子列表 ({len(crossseed_items)})",
+                crossseed_items,
+                "crossseed",
+                "目标站点已收录相同 pieces_hash，可打开详情页下载对应种子进行辅种。",
+            ),
+            self.__build_items_card(
+                f"可发种种子列表 ({len(upload_items)})",
+                upload_items,
+                "upload",
+                "目标站点未收录相同 pieces_hash，可上传本地种子发种。",
+            ),
+            self.__build_items_card(
+                f"查询未知种子列表 ({len(unknown_items)})",
+                unknown_items,
+                "unknown",
+                "查询失败、无凭据或站点不支持，不能据此判断目标站点是否缺失。",
+            ),
         ]
+
+    @staticmethod
+    def __normalize_result_item(item: dict) -> dict:
+        """兼容 3.1.0 之前没有分类字段的历史结果。"""
+        normalized = dict(item)
+        targets = normalized.get("targets") or []
+        normalized.setdefault("crossseed_count", int(normalized.get("found_count") or 0))
+        normalized.setdefault("upload_count", int(normalized.get("missing_count") or 0))
+        normalized.setdefault(
+            "crossseed_targets",
+            [target for target in targets if target.get("status") == "found"],
+        )
+        normalized.setdefault(
+            "upload_targets",
+            [target for target in targets if target.get("status") == "missing"],
+        )
+        normalized.setdefault(
+            "unknown_targets",
+            [
+                target for target in targets
+                if target.get("status") not in ("found", "missing")
+            ],
+        )
+        normalized.setdefault("can_crossseed", int(normalized.get("crossseed_count") or 0) > 0)
+        normalized.setdefault("can_upload", int(normalized.get("upload_count") or 0) > 0)
+        return normalized
 
     def stop_service(self):
         """请求当前查询任务在批次间安全退出。"""
@@ -1492,8 +1567,20 @@ class UnCrossSeedChecker(_PluginBase):
                     "message": result.get("message") or "",
                 })
             item = dict(content)
+            crossseed_targets = [target for target in targets if target["status"] == "found"]
+            upload_targets = [target for target in targets if target["status"] == "missing"]
+            unknown_targets = [
+                target for target in targets if target["status"] not in ("found", "missing")
+            ]
             item.update({
                 "targets": targets,
+                "crossseed_targets": crossseed_targets,
+                "upload_targets": upload_targets,
+                "unknown_targets": unknown_targets,
+                "crossseed_count": found_count,
+                "upload_count": missing_count,
+                "can_crossseed": bool(crossseed_targets),
+                "can_upload": bool(upload_targets),
                 "found_count": found_count,
                 "missing_count": missing_count,
                 "unknown_count": unknown_count,
@@ -1520,6 +1607,12 @@ class UnCrossSeedChecker(_PluginBase):
             or int(item.get("unknown_count") or 0) > 0
         )
         covered_contents = len(items) - gap_contents
+        crossseed_contents = sum(
+            1 for item in items if int(item.get("crossseed_count") or 0) > 0
+        )
+        upload_contents = sum(
+            1 for item in items if int(item.get("upload_count") or 0) > 0
+        )
         queryable_sites = sum(1 for config in target_configs if config["credential"])
         no_credential_sites = sum(
             1 for config in target_configs if not config["credential"]
@@ -1546,6 +1639,8 @@ class UnCrossSeedChecker(_PluginBase):
             "queryable_site_total": queryable_sites,
             "no_credential_site_total": no_credential_sites,
             "missing_content_total": missing_contents,
+            "crossseed_content_total": crossseed_contents,
+            "upload_content_total": upload_contents,
             "unknown_content_total": unknown_contents,
             "gap_content_total": gap_contents,
             "covered_content_total": covered_contents,
@@ -1580,7 +1675,16 @@ class UnCrossSeedChecker(_PluginBase):
                                 self.__info_col("检查时间", results.get("checked_at") or "-"),
                                 self.__info_col("下载器", "、".join(results.get("downloaders") or []) or "-"),
                                 self.__info_col("已完成种子", stats.get("completed_total", 0)),
+                                self.__info_col("跳过种子", stats.get("skipped_total", 0)),
+                            ],
+                        },
+                        {
+                            "component": "VRow",
+                            "content": [
                                 self.__info_col("本地内容数", stats.get("unique_total", 0)),
+                                self.__info_col("可辅种内容", stats.get("crossseed_content_total", 0)),
+                                self.__info_col("可发种内容", stats.get("upload_content_total", 0)),
+                                self.__info_col("查询未知", stats.get("unknown_content_total", 0)),
                             ],
                         },
                         {
@@ -1598,10 +1702,9 @@ class UnCrossSeedChecker(_PluginBase):
                         {
                             "component": "VRow",
                             "content": [
-                                self.__info_col("缺失内容", stats.get("missing_content_total", 0)),
-                                self.__info_col("查询未知", stats.get("unknown_content_total", 0)),
                                 self.__info_col("全覆盖内容", stats.get("covered_content_total", 0)),
-                                self.__info_col("跳过种子", stats.get("skipped_total", 0)),
+                                self.__info_col("缺失内容", stats.get("missing_content_total", 0)),
+                                self.__info_col("来源站点", stats.get("site_count", 0)),
                             ],
                         },
                     ],
@@ -1615,8 +1718,8 @@ class UnCrossSeedChecker(_PluginBase):
         for site in site_summary:
             status = str(site.get("status") or "")
             detail = (
-                f"已存在 {site.get('found_count', 0)} · "
-                f"缺失 {site.get('missing_count', 0)} · "
+                f"可辅种 {site.get('found_count', 0)} · "
+                f"可发种 {site.get('missing_count', 0)} · "
                 f"未知 {site.get('unknown_count', 0)} · "
                 f"凭据：{site.get('credential_source') or '-'}"
             )
@@ -1663,9 +1766,30 @@ class UnCrossSeedChecker(_PluginBase):
             ],
         }
 
-    def __build_items_card(self, title: str, items: List[dict]) -> dict:
+    def __build_items_card(
+            self,
+            title: str,
+            items: List[dict],
+            mode: str = "all",
+            subtitle: str = "",
+    ) -> dict:
         """构建内容级结果卡片。"""
         rows = []
+        allowed_statuses = {
+            "crossseed": {"found"},
+            "upload": {"missing"},
+            "unknown": {
+                "failed",
+                "no_credential",
+                "unsupported",
+                "auth_failed",
+                "rate_limited",
+                "network_error",
+                "server_error",
+                "invalid_response",
+                "stopped",
+            },
+        }.get(mode)
         for item in items:
             chips = []
             for source in item.get("source_links") or []:
@@ -1676,6 +1800,8 @@ class UnCrossSeedChecker(_PluginBase):
                 ))
             for target in item.get("targets") or []:
                 status = str(target.get("status") or "")
+                if allowed_statuses is not None and status not in allowed_statuses:
+                    continue
                 label = f"{target.get('site_name') or '-'}：{target.get('status_text') or status}"
                 chips.append(self.__chip(
                     label,
@@ -1690,7 +1816,9 @@ class UnCrossSeedChecker(_PluginBase):
                         "component": "VListItemSubtitle",
                         "text": (
                             f"大小：{item.get('size_text') or '-'} · "
-                            f"覆盖：{item.get('coverage_text') or '-'} · "
+                            f"可辅种：{item.get('crossseed_count', 0)} · "
+                            f"可发种：{item.get('upload_count', 0)} · "
+                            f"未知：{item.get('unknown_count', 0)} · "
                             f"下载器：{'、'.join(item.get('downloaders') or []) or '-'} · "
                             f"pieces：{item.get('pieces_hash_short') or '-'} · "
                             f"info：{item.get('info_hash_short') or '-'}"
@@ -1711,6 +1839,11 @@ class UnCrossSeedChecker(_PluginBase):
             "props": {"variant": "outlined", "class": "mb-4"},
             "content": [
                 {"component": "VCardTitle", "text": title},
+                *([{
+                    "component": "VCardSubtitle",
+                    "props": {"class": "px-4 pb-2"},
+                    "text": subtitle,
+                }] if subtitle else []),
                 {
                     "component": "VCardText",
                     "props": {"style": "max-height:620px;overflow-y:auto;"},
@@ -1772,6 +1905,8 @@ class UnCrossSeedChecker(_PluginBase):
             f"本地内容：{stats.get('unique_total', 0)}\n"
             f"目标站点：{stats.get('target_site_total', 0)}\n"
             f"可查询站点：{stats.get('queryable_site_total', 0)}\n"
+            f"可辅种内容：{stats.get('crossseed_content_total', 0)}\n"
+            f"可发种内容：{stats.get('upload_content_total', 0)}\n"
             f"缺失内容：{stats.get('missing_content_total', 0)}\n"
             f"查询未知：{stats.get('unknown_content_total', 0)}\n"
             f"已全覆盖：{stats.get('covered_content_total', 0)}\n"
@@ -1804,7 +1939,7 @@ class UnCrossSeedChecker(_PluginBase):
 
     def __select_target_sites(self, active_sites: List[Any]) -> List[Any]:
         """按配置选择目标站点，留空时使用全部启用站点。"""
-        if not self._sites:
+        if not self._sites or ALL_SITES_OPTION_VALUE in self._sites:
             return list(active_sites or [])
         selected = set(self._sites)
         return [site for site in (active_sites or []) if int(site.id) in selected]
@@ -1830,7 +1965,7 @@ class UnCrossSeedChecker(_PluginBase):
 
     def __build_site_options(self, active_sites: List[Any]) -> List[dict]:
         """构建目标站点下拉选项。"""
-        result = []
+        result = [{"title": ALL_SITES_OPTION_TITLE, "value": ALL_SITES_OPTION_VALUE}]
         for site in active_sites or []:
             domain = str(getattr(site, "domain", "") or "")
             title = f"{site.name} ({domain})" if domain else str(site.name)

@@ -423,9 +423,137 @@ class ResultAggregationTest(UnCrossSeedCheckerBaseTest):
         targets = {item["pieces_hash"]: item["targets"][0] for item in results["items"]}
         self.assertEqual("found", targets[self.HASH_A]["status"])
         self.assertEqual("failed", targets[self.HASH_B]["status"])
+        items = {item["pieces_hash"]: item for item in results["items"]}
+        self.assertTrue(items[self.HASH_A]["can_crossseed"])
+        self.assertFalse(items[self.HASH_A]["can_upload"])
+        self.assertEqual(1, items[self.HASH_A]["crossseed_count"])
+        self.assertEqual(0, items[self.HASH_A]["upload_count"])
+        self.assertFalse(items[self.HASH_B]["can_crossseed"])
+        self.assertFalse(items[self.HASH_B]["can_upload"])
         self.assertEqual(0, results["stats"]["missing_content_total"])
+        self.assertEqual(1, results["stats"]["crossseed_content_total"])
+        self.assertEqual(0, results["stats"]["upload_content_total"])
         self.assertEqual(1, results["stats"]["unknown_content_total"])
         self.assertEqual(1, results["site_summary"][0]["unknown_count"])
+
+    def test_results_split_crossseed_and_upload_lists(self):
+        site_a = FakeSite(site_id=1, name="站点A", url="https://site-a.example/")
+        site_b = FakeSite(site_id=2, name="站点B", url="https://site-b.example/")
+        configs = [
+            {
+                "site": site,
+                "family": "nexus",
+                "credential": "passkey",
+                "credential_source": "Tracker passkey",
+            }
+            for site in (site_a, site_b)
+        ]
+        contents = [
+            {"pieces_hash": self.HASH_A, "info_hash": "1" * 40, "name": "只可辅种",
+             "size": 10, "downloaders": ["qBittorrent"], "source_sites": [], "source_links": []},
+            {"pieces_hash": self.HASH_B, "info_hash": "2" * 40, "name": "只可发种",
+             "size": 20, "downloaders": ["qBittorrent"], "source_sites": [], "source_links": []},
+        ]
+        query_results = {
+            site_a.id: {
+                "found": {self.HASH_A: {"torrent_id": "100"}},
+                "failed": set(),
+                "status": "ok",
+                "message": "",
+            },
+            site_b.id: {
+                "found": {self.HASH_A: {"torrent_id": "200"}},
+                "failed": set(),
+                "status": "ok",
+                "message": "",
+            },
+        }
+
+        results = self.plugin._UnCrossSeedChecker__build_results(
+            contents,
+            configs,
+            {"raw_total": 2, "completed_total": 2, "skipped_total": 0, "skip_reasons": {}},
+            [site_a, site_b],
+            query_results,
+        )
+        items = {item["name"]: item for item in results["items"]}
+
+        self.assertTrue(items["只可辅种"]["can_crossseed"])
+        self.assertFalse(items["只可辅种"]["can_upload"])
+        self.assertEqual(2, len(items["只可辅种"]["crossseed_targets"]))
+        self.assertEqual([], items["只可辅种"]["upload_targets"])
+        self.assertFalse(items["只可发种"]["can_crossseed"])
+        self.assertTrue(items["只可发种"]["can_upload"])
+        self.assertEqual([], items["只可发种"]["crossseed_targets"])
+        self.assertEqual(2, len(items["只可发种"]["upload_targets"]))
+        self.assertEqual(1, results["stats"]["crossseed_content_total"])
+        self.assertEqual(1, results["stats"]["upload_content_total"])
+
+        self.plugin.get_data = lambda key: results
+        page = self.plugin.get_page()
+        self.assertEqual("可辅种种子列表 (1)", page[2]["content"][0]["text"])
+        self.assertEqual("可发种种子列表 (1)", page[3]["content"][0]["text"])
+        self.assertIn("站点A：已存在", str(page[2]))
+        self.assertNotIn("站点A：缺失", str(page[2]))
+        self.assertIn("站点A：缺失", str(page[3]))
+        self.assertNotIn("站点A：已存在", str(page[3]))
+
+    def test_page_derives_classification_for_legacy_results(self):
+        legacy_results = {
+            "checked_at": "2026-12-13 10:00:00",
+            "downloaders": ["qBittorrent"],
+            "stats": {
+                "completed_total": 1,
+                "unique_total": 1,
+                "target_site_total": 1,
+                "queryable_site_total": 1,
+                "no_credential_site_total": 0,
+            },
+            "site_summary": [],
+            "items": [
+                {
+                    "pieces_hash": self.HASH_A,
+                    "name": "旧结果",
+                    "size": 10,
+                    "found_count": 1,
+                    "missing_count": 0,
+                    "unknown_count": 0,
+                    "targets": [
+                        {
+                            "site_name": "站点A",
+                            "status": "found",
+                            "status_text": "已存在",
+                            "url": "https://site-a.example/details.php?id=1",
+                        }
+                    ],
+                }
+            ],
+        }
+        self.plugin.get_data = lambda key: legacy_results
+
+        page = self.plugin.get_page()
+
+        self.assertEqual("可辅种种子列表 (1)", page[2]["content"][0]["text"])
+        self.assertEqual("可发种种子列表 (0)", page[3]["content"][0]["text"])
+        self.assertIn("站点A：已存在", str(page[2]))
+
+    def test_all_sites_option_selects_every_enabled_site(self):
+        site_a = FakeSite(site_id=1, name="站点A")
+        site_b = FakeSite(site_id=2, name="站点B")
+        options = self.plugin._UnCrossSeedChecker__build_site_options([site_a, site_b])
+        self.assertEqual(self.module.ALL_SITES_OPTION_VALUE, options[0]["value"])
+        self.assertEqual(self.module.ALL_SITES_OPTION_TITLE, options[0]["title"])
+
+        self.plugin._sites = [self.module.ALL_SITES_OPTION_VALUE]
+        self.assertEqual(
+            [site_a, site_b],
+            self.plugin._UnCrossSeedChecker__select_target_sites([site_a, site_b]),
+        )
+        normalized = self.module.normalize_config(
+            {"sites": [self.module.ALL_SITES_OPTION_VALUE, 2]},
+            [site_a, site_b],
+        )
+        self.assertEqual([self.module.ALL_SITES_OPTION_VALUE], normalized["sites"])
 
     def test_no_credential_site_is_not_requested(self):
         self.plugin._downloaders = ["qBittorrent"]
@@ -534,6 +662,8 @@ class NotificationTest(UnCrossSeedCheckerBaseTest):
                 "unique_total": 17,
                 "target_site_total": 4,
                 "queryable_site_total": 2,
+                "crossseed_content_total": 5,
+                "upload_content_total": 12,
                 "missing_content_total": 16,
                 "unknown_content_total": 3,
                 "covered_content_total": 1,
@@ -552,6 +682,8 @@ class NotificationTest(UnCrossSeedCheckerBaseTest):
         self.assertEqual(1, len(messages))
         text = messages[0]["text"]
         self.assertIn("本地内容：17", text)
+        self.assertIn("可辅种内容：5", text)
+        self.assertIn("可发种内容：12", text)
         self.assertIn("查询未知：3", text)
         self.assertIn("异常站点：2", text)
         self.assertIn("无凭据站点、异常站点", text)
