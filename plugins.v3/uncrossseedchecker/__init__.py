@@ -66,6 +66,8 @@ TORRENT_DIR_SCAN_MAX_OPTIONS = 100
 TORRENT_DIR_CACHE_TTL = 60
 _TORRENT_DIR_CACHE: Dict[Tuple[Any, ...], Tuple[float, List[dict]]] = {}
 
+DEFAULT_CROSSSEED_TAG = "MP-未辅种检查器"
+
 SITE_STATUS_LABELS = {
     "ok": "查询完成",
     "partial": "部分失败",
@@ -106,6 +108,18 @@ TARGET_STATUS_COLORS = {
     "server_error": "error",
     "invalid_response": "error",
     "stopped": "grey",
+}
+
+CROSSSEED_STATUS_LABELS = {
+    "added": "已自动辅种",
+    "failed": "辅种失败",
+    "skipped": "已跳过",
+}
+
+CROSSSEED_STATUS_COLORS = {
+    "added": "success",
+    "failed": "error",
+    "skipped": "grey",
 }
 
 
@@ -280,6 +294,16 @@ def build_search_url(site_url: str, family: str, name: str) -> str:
     return f"{base}torrents.php?search={keyword}"
 
 
+def build_download_url(site_url: str, family: str, torrent_id: Any) -> str:
+    """生成目标站点种子下载链接，用于自动辅种。"""
+    base = str(site_url or "").strip()
+    if not base or torrent_id in (None, ""):
+        return ""
+    base = base.rstrip("/") + "/"
+    tid = quote(str(torrent_id), safe="")
+    return f"{base}download.php?id={tid}"
+
+
 def _valid_torrent_id(value: Any) -> bool:
     """验证站点返回的种子编号。"""
     if isinstance(value, bool) or value is None:
@@ -424,6 +448,11 @@ def normalize_config(config: dict, active_sites: List[Any]) -> Dict[str, Any]:
         "min_size": max(_safe_number(config.get("min_size"), 0), 0),
         "cron": str(config.get("cron") or "").strip(),
         "query_gap": max(_safe_number(config.get("query_gap"), DEFAULT_QUERY_GAP), 0),
+        "auto_crossseed": bool(config.get("auto_crossseed", False)),
+        "crossseed_tag": str(
+            config.get("crossseed_tag") or DEFAULT_CROSSSEED_TAG
+        ).strip() or DEFAULT_CROSSSEED_TAG,
+        "crossseed_downloader": str(config.get("crossseed_downloader") or "").strip(),
     }
 
 
@@ -672,9 +701,9 @@ class UnCrossSeedChecker(_PluginBase):
     """按 pieces_hash 查询本地种子在各目标站点的收录情况。"""
 
     plugin_name = "未辅种检查器"
-    plugin_desc = "按种子分片哈希查询本地内容在目标站点的收录与缺失情况"
+    plugin_desc = "按种子分片哈希查询跨站收录情况，并可自动下载辅种"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "3.1.0"
+    plugin_version = "3.2.0"
     plugin_author = "jiangbkvir"
     author_url = "https://github.com/jiangbkvir/MoviePilot-Plugins"
     plugin_config_prefix = "uncrossseedchecker_"
@@ -690,6 +719,9 @@ class UnCrossSeedChecker(_PluginBase):
     _min_size = 0
     _cron = ""
     _query_gap = DEFAULT_QUERY_GAP
+    _auto_crossseed = False
+    _crossseed_tag = DEFAULT_CROSSSEED_TAG
+    _crossseed_downloader = ""
     _downloader_options: List[dict] = []
     _site_options: List[dict] = []
     _lock = threading.Lock()
@@ -718,6 +750,9 @@ class UnCrossSeedChecker(_PluginBase):
         self._min_size = int(normalized["min_size"])
         self._cron = normalized["cron"]
         self._query_gap = float(normalized["query_gap"])
+        self._auto_crossseed = normalized["auto_crossseed"]
+        self._crossseed_tag = normalized["crossseed_tag"]
+        self._crossseed_downloader = normalized["crossseed_downloader"]
         self._stop_event = threading.Event()
         self._fingerprint_cache = {}
         self._site_options = self.__build_site_options(active_sites)
@@ -727,7 +762,8 @@ class UnCrossSeedChecker(_PluginBase):
             f"downloaders={','.join(self._downloaders) or '未选择'}, "
             f"sites={','.join(str(value) for value in self._sites) or '全部可用站点'}, "
             f"min_size={self._min_size}GB, cron={self._cron or '未启用'}, "
-            f"query_gap={self._query_gap}s"
+            f"query_gap={self._query_gap}s, auto_crossseed={self._auto_crossseed}, "
+            f"tag={self._crossseed_tag}, crossseed_downloader={self._crossseed_downloader or '默认'}"
         )
         if self._run_once:
             self._run_once = False
@@ -1019,6 +1055,49 @@ class UnCrossSeedChecker(_PluginBase):
                     {
                         "component": "VRow",
                         "content": [
+                            self.__switch_col(
+                                "auto_crossseed",
+                                "自动辅种",
+                                4,
+                                "检测到可辅种内容后自动下载种子并添加到下载器",
+                            ),
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "crossseed_tag",
+                                            "label": "辅种标签",
+                                            "placeholder": DEFAULT_CROSSSEED_TAG,
+                                            "hint": "添加到下载器时使用的标签",
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSelect",
+                                        "props": {
+                                            "model": "crossseed_downloader",
+                                            "label": "辅种下载器",
+                                            "items": self._downloader_options,
+                                            "clearable": True,
+                                            "placeholder": "留空使用“下载器”中的第一个",
+                                            "hint": "自动辅种目标下载器，默认复用“下载器”首项",
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
                             {
                                 "component": "VCol",
                                 "props": {"cols": 12},
@@ -1051,6 +1130,9 @@ class UnCrossSeedChecker(_PluginBase):
             "min_size": self._min_size,
             "cron": self._cron,
             "query_gap": self._query_gap,
+            "auto_crossseed": self._auto_crossseed,
+            "crossseed_tag": self._crossseed_tag,
+            "crossseed_downloader": self._crossseed_downloader,
             **torrentpath_defaults,
         }
 
@@ -1239,6 +1321,7 @@ class UnCrossSeedChecker(_PluginBase):
                     target_sites,
                     query_results,
                 )
+                self.__execute_auto_crossseed(services, target_configs, results)
                 self.save_data("results", results)
                 if self._notify:
                     logger.info("没有可计算 pieces_hash 的本地内容，跳过空结果通知")
@@ -1272,13 +1355,17 @@ class UnCrossSeedChecker(_PluginBase):
                 target_sites,
                 query_results,
             )
+            self.__execute_auto_crossseed(services, target_configs, results)
             self.save_data("results", results)
             stats = results["stats"]
             logger.info(
                 f"未辅种检查完成：本地内容={stats.get('unique_total')}, "
                 f"目标站点={stats.get('target_site_total')}, "
                 f"存在缺口={stats.get('gap_content_total')}, "
-                f"全覆盖={stats.get('covered_content_total')}"
+                f"全覆盖={stats.get('covered_content_total')}, "
+                f"自动辅种新增={stats.get('auto_crossseed_added', 0)}, "
+                f"失败={stats.get('auto_crossseed_failed', 0)}, "
+                f"跳过={stats.get('auto_crossseed_skipped', 0)}"
             )
             if self._notify:
                 self.__send_notification(results)
@@ -1901,6 +1988,7 @@ class UnCrossSeedChecker(_PluginBase):
                     "status_text": TARGET_STATUS_LABELS.get(status, status),
                     "url": url,
                     "torrent_id": found_info.get("torrent_id", ""),
+                    "download_url": found_info.get("download_url", ""),
                     "message": result.get("message") or "",
                 })
             item = dict(content)
@@ -1996,6 +2084,232 @@ class UnCrossSeedChecker(_PluginBase):
             "items": items,
         }
 
+    def __execute_auto_crossseed(
+            self,
+            services: Dict[str, Any],
+            target_configs: List[dict],
+            results: dict,
+    ) -> None:
+        """对已命中站点执行自动下载并添加辅种任务。"""
+        stats = results.setdefault("stats", {})
+        enabled = bool(getattr(self, "_auto_crossseed", False))
+        stats["auto_crossseed_enabled"] = enabled
+        stats.setdefault("auto_crossseed_added", 0)
+        stats.setdefault("auto_crossseed_failed", 0)
+        stats.setdefault("auto_crossseed_skipped", 0)
+        stats.setdefault("auto_crossseed_found_targets", 0)
+        if not enabled:
+            return
+
+        downloader_name = str(
+            getattr(self, "_crossseed_downloader", "") or ""
+        ).strip()
+        if not downloader_name:
+            downloaders = list(getattr(self, "_downloaders", []) or [])
+            downloader_name = downloaders[0] if downloaders else ""
+        tag = (
+            str(getattr(self, "_crossseed_tag", "") or "").strip()
+            or DEFAULT_CROSSSEED_TAG
+        )
+        stats["auto_crossseed_downloader"] = downloader_name
+        stats["auto_crossseed_tag"] = tag
+
+        service_info = (services or {}).get(downloader_name)
+        if service_info is None and downloader_name:
+            service_info = self.__get_downloader_service(downloader_name)
+        instance = getattr(service_info, "instance", None)
+        downloader_type = str(
+            getattr(service_info, "type", "") or ""
+        ).lower()
+        config_map = {
+            int(config["site"].id): config
+            for config in target_configs or []
+            if config.get("site") is not None
+        }
+        for item in results.get("items") or []:
+            actions = []
+            for target in item.get("crossseed_targets") or []:
+                stats["auto_crossseed_found_targets"] += 1
+                if instance is None or downloader_type not in (
+                        "qbittorrent",
+                        "transmission",
+                ):
+                    action, message = "skipped", "未找到可用的辅种下载器"
+                elif self._stop_event.is_set():
+                    action, message = "skipped", "任务已中止"
+                else:
+                    config = config_map.get(int(target.get("site_id") or 0))
+                    action, message = self.__crossseed_target(
+                        config,
+                        target,
+                        item.get("pieces_hash") or "",
+                        instance,
+                        downloader_type,
+                        tag,
+                    )
+                target["crossseed_action"] = action
+                target["crossseed_message"] = message
+                actions.append(action)
+                stats[f"auto_crossseed_{action}"] += 1
+                logger.info(
+                    f"自动辅种：{target.get('site_name') or '-'} / "
+                    f"{item.get('name') or '-'} -> {action}：{message}"
+                )
+            if "added" in actions:
+                item_action = "added"
+            elif "failed" in actions:
+                item_action = "failed"
+            elif actions:
+                item_action = "skipped"
+            else:
+                item_action = ""
+            item["crossseed_action"] = item_action
+            item["crossseed_action_text"] = CROSSSEED_STATUS_LABELS.get(
+                item_action, item_action
+            )
+        logger.info(
+            f"自动辅种完成：下载器={downloader_name or '-'}, 标签={tag}, "
+            f"新增={stats['auto_crossseed_added']}, "
+            f"失败={stats['auto_crossseed_failed']}, "
+            f"跳过={stats['auto_crossseed_skipped']}"
+        )
+
+    def __crossseed_target(
+            self,
+            config: Optional[dict],
+            target: dict,
+            pieces_hash: str,
+            instance: Any,
+            downloader_type: str,
+            tag: str,
+    ) -> Tuple[str, str]:
+        """下载单个目标站点种子并添加到辅种下载器。"""
+        if not config:
+            return "skipped", "找不到目标站点配置"
+        site = config["site"]
+        url = str(target.get("download_url") or "").strip()
+        if not url:
+            url = build_download_url(
+                str(getattr(site, "url", "") or ""),
+                str(config.get("family") or "nexus"),
+                target.get("torrent_id"),
+            )
+        if not url:
+            return "failed", "缺少种子下载链接"
+        content, fingerprint, error = self.__download_crossseed_torrent(
+            config, url, pieces_hash
+        )
+        if not content or not fingerprint:
+            return "failed", error or "种子下载失败"
+        info_hash = str(fingerprint.get("info_hash") or "").lower()
+        if (
+                downloader_type == "qbittorrent"
+                and info_hash
+                and self.__torrent_exists(instance, info_hash)
+        ):
+            return "skipped", "辅种下载器中已存在该种子"
+        try:
+            if downloader_type == "qbittorrent":
+                result = instance.add_torrent(
+                    content,
+                    is_paused=False,
+                    tag=tag,
+                )
+                added = bool(result[0]) if isinstance(result, tuple) else bool(result)
+                if added:
+                    return "added", "已添加到下载器"
+                return "failed", "下载器拒绝添加种子"
+            add_with_status = getattr(instance, "add_torrent_with_status", None)
+            if callable(add_with_status):
+                torrent, duplicate = add_with_status(content, labels=[tag])
+                if duplicate:
+                    return "skipped", "辅种下载器中已存在该种子"
+                if torrent is not None:
+                    return "added", "已添加到下载器"
+                return "failed", "下载器拒绝添加种子"
+            torrent = instance.add_torrent(content, labels=[tag])
+            if torrent is not None:
+                return "added", "已添加到下载器"
+            return "failed", "下载器拒绝添加种子"
+        except Exception as err:
+            logger.error(f"自动辅种添加失败：{err}")
+            return "failed", f"添加失败：{err}"
+
+    def __download_crossseed_torrent(
+            self,
+            config: dict,
+            url: str,
+            pieces_hash: str,
+    ) -> Tuple[Optional[bytes], Optional[dict], str]:
+        """下载目标站点种子并校验 pieces_hash。"""
+        site = config["site"]
+        headers = {
+            "User-Agent": str(
+                getattr(site, "ua", "")
+                or "MoviePilot-UnCrossSeedChecker/3.2.0"
+            ),
+        }
+        cookie = str(getattr(site, "cookie", "") or "").strip()
+        if cookie:
+            headers["Cookie"] = cookie
+        site_url = str(getattr(site, "url", "") or "").rstrip("/")
+        if site_url:
+            headers["Referer"] = site_url + "/"
+        credential = str(config.get("credential") or "").strip()
+        if config.get("family") == "tangpt" and credential:
+            headers["auth.nexus"] = credential
+        timeout = max(int(getattr(site, "timeout", 0) or DEFAULT_TIMEOUT), 1)
+        proxies = None
+        if getattr(site, "proxy", 0):
+            try:
+                proxies = settings.PROXY
+            except Exception as err:
+                logger.debug(f"读取全局代理配置失败：{err}")
+        try:
+            response = requests.get(
+                url,
+                headers=headers,
+                timeout=timeout,
+                proxies=proxies,
+            )
+        except requests.exceptions.RequestException as err:
+            return None, None, f"下载种子失败：{err}"
+        status_code = int(getattr(response, "status_code", 0) or 0)
+        if status_code in (401, 403):
+            return None, None, f"下载种子认证失败（HTTP {status_code}）"
+        if status_code < 200 or status_code >= 300:
+            return None, None, f"下载种子失败（HTTP {status_code}）"
+        content = getattr(response, "content", None)
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            return None, None, "种子下载内容为空"
+        data = bytes(content)
+        try:
+            fingerprint = parse_torrent_fingerprint(data)
+        except ValueError as err:
+            return None, None, f"下载内容不是有效种子：{err}"
+        expected = str(pieces_hash or "").lower()
+        actual = str(fingerprint.get("pieces_hash") or "").lower()
+        if expected and actual != expected:
+            return None, None, "下载内容与目标 pieces_hash 不一致"
+        return data, fingerprint, ""
+
+    @staticmethod
+    def __torrent_exists(instance: Any, info_hash: str) -> bool:
+        """在 qBittorrent 中按 info_hash 判断种子是否已存在。"""
+        getter = getattr(instance, "get_torrents", None)
+        if not callable(getter):
+            return False
+        try:
+            result = getter(ids=[info_hash])
+        except Exception as err:
+            logger.debug(f"查询辅种下载器已有种子失败：{err}")
+            return False
+        if isinstance(result, tuple):
+            torrents = result[0] if result else []
+        else:
+            torrents = result
+        return bool(torrents)
+
     def __build_stats_card(self, results: dict, stats: dict) -> dict:
         """构建顶部统计卡片。"""
         return {
@@ -2044,6 +2358,27 @@ class UnCrossSeedChecker(_PluginBase):
                                 self.__info_col("来源站点", stats.get("site_count", 0)),
                             ],
                         },
+                        *([{
+                            "component": "VRow",
+                            "content": [
+                                self.__info_col(
+                                    "自动辅种下载器",
+                                    stats.get("auto_crossseed_downloader") or "-",
+                                ),
+                                self.__info_col(
+                                    "自动辅种新增",
+                                    stats.get("auto_crossseed_added", 0),
+                                ),
+                                self.__info_col(
+                                    "自动辅种失败",
+                                    stats.get("auto_crossseed_failed", 0),
+                                ),
+                                self.__info_col(
+                                    "自动辅种跳过",
+                                    stats.get("auto_crossseed_skipped", 0),
+                                ),
+                            ],
+                        }] if stats.get("auto_crossseed_enabled") else []),
                     ],
                 },
             ],
@@ -2145,21 +2480,36 @@ class UnCrossSeedChecker(_PluginBase):
                     TARGET_STATUS_COLORS.get(status, "grey"),
                     str(target.get("url") or ""),
                 ))
+                action = str(target.get("crossseed_action") or "")
+                if action:
+                    chips.append(self.__chip(
+                        (
+                            f"自动辅种 {target.get('site_name') or '-'}："
+                            f"{CROSSSEED_STATUS_LABELS.get(action, action)}"
+                        ),
+                        CROSSSEED_STATUS_COLORS.get(action, "grey"),
+                    ))
+            item_subtitle = (
+                f"大小：{item.get('size_text') or '-'} · "
+                f"可辅种：{item.get('crossseed_count', 0)} · "
+                f"可发种：{item.get('upload_count', 0)} · "
+                f"未知：{item.get('unknown_count', 0)} · "
+                f"下载器：{'、'.join(item.get('downloaders') or []) or '-'} · "
+                f"pieces：{item.get('pieces_hash_short') or '-'} · "
+                f"info：{item.get('info_hash_short') or '-'}"
+            )
+            if item.get("crossseed_action"):
+                item_subtitle += (
+                    " · 自动辅种："
+                    f"{item.get('crossseed_action_text') or item.get('crossseed_action')}"
+                )
             rows.append({
                 "component": "VListItem",
                 "content": [
                     {"component": "VListItemTitle", "text": item.get("name") or "-"},
                     {
                         "component": "VListItemSubtitle",
-                        "text": (
-                            f"大小：{item.get('size_text') or '-'} · "
-                            f"可辅种：{item.get('crossseed_count', 0)} · "
-                            f"可发种：{item.get('upload_count', 0)} · "
-                            f"未知：{item.get('unknown_count', 0)} · "
-                            f"下载器：{'、'.join(item.get('downloaders') or []) or '-'} · "
-                            f"pieces：{item.get('pieces_hash_short') or '-'} · "
-                            f"info：{item.get('info_hash_short') or '-'}"
-                        ),
+                        "text": item_subtitle,
                     },
                     {
                         "component": "div",
@@ -2250,6 +2600,13 @@ class UnCrossSeedChecker(_PluginBase):
             f"站点覆盖率：{stats.get('coverage_rate', 0)}%\n"
             f"异常站点：{len(failed_sites)}"
         )
+        if stats.get("auto_crossseed_enabled"):
+            text += (
+                "\n自动辅种："
+                f"新增 {stats.get('auto_crossseed_added', 0)} · "
+                f"失败 {stats.get('auto_crossseed_failed', 0)} · "
+                f"跳过 {stats.get('auto_crossseed_skipped', 0)}"
+            )
         if failed_sites:
             text += "\n" + "、".join(str(site.get("site_name")) for site in failed_sites[:8])
         logger.info("准备发送未辅种检查通知")
@@ -2273,6 +2630,17 @@ class UnCrossSeedChecker(_PluginBase):
         except Exception as err:
             logger.error(f"读取下载器服务失败：{err}")
             return {}
+
+    @staticmethod
+    def __get_downloader_service(name: str) -> Any:
+        """单独读取未参与扫描的辅种下载器服务。"""
+        try:
+            from app.sdk.services import DownloaderHelper
+            services = DownloaderHelper().get_services(name_filters=[name])
+            return (services or {}).get(name)
+        except Exception as err:
+            logger.error(f"读取辅种下载器 {name} 失败：{err}")
+            return None
 
     def __select_target_sites(self, active_sites: List[Any]) -> List[Any]:
         """按配置选择目标站点，留空时使用全部启用站点。"""
@@ -2321,6 +2689,9 @@ class UnCrossSeedChecker(_PluginBase):
             "min_size": self._min_size,
             "cron": self._cron,
             "query_gap": self._query_gap,
+            "auto_crossseed": self._auto_crossseed,
+            "crossseed_tag": self._crossseed_tag,
+            "crossseed_downloader": self._crossseed_downloader,
         })
 
     def __get_results(self) -> Dict[str, Any]:
