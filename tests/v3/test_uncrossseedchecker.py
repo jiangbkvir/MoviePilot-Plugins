@@ -534,8 +534,9 @@ class RequestTest(UnCrossSeedCheckerBaseTest):
             config=self.config(family="tangpt", site=site, credential="nexus-key"),
         )
         self.assertTrue(result["ok"])
-        self.assertTrue(post.call_args.args[0].endswith("/api/third-party/pieces-hash"))
-        self.assertEqual("nexus-key", post.call_args.kwargs["headers"]["auth.nexus"])
+        self.assertTrue(post.call_args.args[0].endswith("/api/pieces-hash"))
+        self.assertEqual("nexus-key", post.call_args.kwargs["json"]["passkey"])
+        self.assertNotIn("auth.nexus", post.call_args.kwargs["headers"])
 
     def test_flux_header_and_endpoint(self):
         site = FakeSite(site_id=10, name="好学", url="https://hxpt.org/", domain="hxpt.org")
@@ -901,9 +902,26 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
         self.plugin = object.__new__(self.plugin_class)
         self.plugin._downloaders = ["qBittorrent"]
         self.plugin._stop_event = threading.Event()
+        self.plugin._pending_lock = threading.Lock()
         self.plugin._auto_crossseed = True
         self.plugin._crossseed_tag = "自定义辅种标签"
         self.plugin._crossseed_downloader = ""
+        self.pending = {}
+
+        def get_data(key):
+            if key == self.module.PENDING_DATA_KEY:
+                return self.pending
+            return None
+
+        def save_data(key, value):
+            if key == self.module.PENDING_DATA_KEY:
+                self.pending = value
+            elif key == "results":
+                self.saved_results = value
+
+        self.plugin.get_data = get_data
+        self.plugin.save_data = save_data
+        self.saved_results = None
 
     @staticmethod
     def service(instance, downloader_type="qbittorrent"):
@@ -929,6 +947,14 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
             "name": "Movie",
             "size": 1024,
             "downloaders": ["qBittorrent"],
+            "sources": [{
+                "downloader": "qBittorrent",
+                "downloader_type": "qbittorrent",
+                "info_hash": fingerprint["info_hash"],
+                "save_path": "/downloads/Movie",
+            }],
+            "save_paths": ["/downloads/Movie"],
+            "save_path": "/downloads/Movie",
             "source_sites": [],
             "source_links": [],
         }
@@ -959,6 +985,25 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
             "https://site-a.example/download.php?id=42",
             self.module.build_download_url("https://site-a.example/", "nexus", "42"),
         )
+        self.assertEqual(
+            "https://site-a.example/download.php?id=42&passkey=pk123",
+            self.module.build_download_url(
+                "https://site-a.example/", "tangpt", "42", "pk123"
+            ),
+        )
+        self.assertEqual(
+            "https://site-a.example/api/v1/crossseed/dl/42",
+            self.module.build_download_url("https://site-a.example/", "flux", "42"),
+        )
+        self.assertEqual(
+            "https://cdn.example/signed.torrent",
+            self.module.build_download_url(
+                "https://site-a.example/",
+                "hdchina",
+                "42",
+                download_url="https://cdn.example/signed.torrent",
+            ),
+        )
         self.assertEqual("", self.module.build_download_url("", "nexus", "42"))
         self.assertEqual("", self.module.build_download_url("https://site-a.example/", "nexus", ""))
 
@@ -977,7 +1022,7 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
         self.assertEqual(self.module.DEFAULT_CROSSSEED_TAG, legacy["crossseed_tag"])
         self.assertEqual("Transmission", legacy["crossseed_downloader"])
 
-    def test_auto_crossseed_adds_torrent_with_tag_and_cookie(self):
+    def test_auto_crossseed_skips_checking_and_seeds(self):
         data, _ = build_torrent()
         site = FakeSite(url="https://site-a.example/", cookie="sid=abc")
         results, config, fingerprint = self.build_results(self.plugin, site, data)
@@ -986,6 +1031,8 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
             def __init__(self):
                 self.added = []
                 self.queried = []
+                self.rechecked = []
+                self.started = []
 
             def get_torrents(self, ids=None):
                 self.queried.append(ids)
@@ -994,6 +1041,14 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
             def add_torrent(self, content, **kwargs):
                 self.added.append((content, kwargs))
                 return True, ["task-id"]
+
+            def recheck_torrents(self, ids=None):
+                self.rechecked.append(ids)
+                return True
+
+            def start_torrents(self, ids=None):
+                self.started.append(ids)
+                return True
 
         instance = FakeQbittorrent()
         with patch.object(
@@ -1008,18 +1063,26 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
             )
 
         target = results["items"][0]["crossseed_targets"][0]
-        self.assertEqual("added", target["crossseed_action"])
-        self.assertEqual("added", results["items"][0]["crossseed_action"])
+        self.assertEqual("seeding", target["crossseed_action"])
+        self.assertEqual("seeding", results["items"][0]["crossseed_action"])
         self.assertEqual(1, results["stats"]["auto_crossseed_added"])
+        self.assertEqual(0, results["stats"]["auto_crossseed_verifying"])
+        self.assertEqual(1, results["stats"]["auto_crossseed_seeding"])
         self.assertEqual(
-            "https://site-a.example/download.php?id=42",
+            f"https://site-a.example/download.php?id=42&passkey={'p' * 32}",
             get.call_args.args[0],
         )
         self.assertEqual("sid=abc", get.call_args.kwargs["headers"]["Cookie"])
         self.assertEqual(1, len(instance.added))
         self.assertEqual(data, instance.added[0][0])
+        self.assertFalse(instance.added[0][1]["is_paused"])
+        self.assertTrue(instance.added[0][1]["is_skip_checking"])
+        self.assertEqual("/downloads/Movie", instance.added[0][1]["download_dir"])
         self.assertEqual("自定义辅种标签", instance.added[0][1]["tag"])
         self.assertEqual([fingerprint["info_hash"]], instance.queried[0])
+        self.assertEqual([], instance.rechecked)
+        self.assertEqual([[fingerprint["info_hash"]]], instance.started)
+        self.assertEqual([], (self.pending or {}).get("items") or [])
 
     def test_auto_crossseed_download_failure_is_not_missing(self):
         data, _ = build_torrent()
@@ -1141,7 +1204,54 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
 
         target = results["items"][0]["crossseed_targets"][0]
         self.assertEqual("skipped", target["crossseed_action"])
-        self.assertEqual([{"labels": ["自定义辅种标签"]}], instance.calls)
+        self.assertEqual(
+            [{
+                "is_paused": False,
+                "download_dir": "/downloads/Movie",
+                "labels": ["自定义辅种标签"],
+            }],
+            instance.calls,
+        )
+
+    def test_auto_crossseed_transmission_adds_and_seeds_without_pending(self):
+        data, _ = build_torrent()
+        site = FakeSite(url="https://site-a.example/")
+        results, config, _ = self.build_results(self.plugin, site, data)
+
+        class FakeTransmission:
+            def __init__(self):
+                self.calls = []
+
+            def add_torrent_with_status(self, content, **kwargs):
+                self.calls.append(kwargs)
+                return object(), False
+
+        instance = FakeTransmission()
+        with patch.object(
+                self.module.requests,
+                "get",
+                return_value=FakeResponse(status_code=200, content=data),
+        ):
+            self.plugin._UnCrossSeedChecker__execute_auto_crossseed(
+                {"qBittorrent": self.service(instance, "transmission")},
+                [config],
+                results,
+            )
+
+        target = results["items"][0]["crossseed_targets"][0]
+        self.assertEqual("seeding", target["crossseed_action"])
+        self.assertIn("Transmission", target["crossseed_message"])
+        self.assertEqual(1, results["stats"]["auto_crossseed_seeding"])
+        self.assertEqual(0, results["stats"]["auto_crossseed_verifying"])
+        self.assertEqual(
+            [{
+                "is_paused": False,
+                "download_dir": "/downloads/Movie",
+                "labels": ["自定义辅种标签"],
+            }],
+            instance.calls,
+        )
+        self.assertEqual([], (self.pending or {}).get("items") or [])
 
     def test_pieces_hash_mismatch_is_failed(self):
         data, _ = build_torrent()
@@ -1170,6 +1280,237 @@ class AutoCrossseedTest(UnCrossSeedCheckerBaseTest):
         target = results["items"][0]["crossseed_targets"][0]
         self.assertEqual("failed", target["crossseed_action"])
         self.assertIn("pieces_hash 不一致", target["crossseed_message"])
+
+    def test_auto_crossseed_skips_already_pending_site_content(self):
+        data, _ = build_torrent()
+        site = FakeSite(url="https://site-a.example/")
+        results, config, fingerprint = self.build_results(self.plugin, site, data)
+        self.pending = {
+            "items": [{
+                "key": f"{site.id}:{fingerprint['pieces_hash']}",
+                "site_id": site.id,
+                "pieces_hash": fingerprint["pieces_hash"],
+                "info_hash": fingerprint["info_hash"],
+                "status": "verifying",
+                "added_at": __import__("time").time(),
+            }]
+        }
+
+        with patch.object(self.module.requests, "get") as get:
+            self.plugin._UnCrossSeedChecker__execute_auto_crossseed(
+                {"qBittorrent": self.service(object())},
+                [config],
+                results,
+            )
+
+        get.assert_not_called()
+        target = results["items"][0]["crossseed_targets"][0]
+        self.assertEqual("skipped", target["crossseed_action"])
+        self.assertIn("正在校验", target["crossseed_message"])
+
+    def test_tangpt_download_url_includes_passkey(self):
+        data, _ = build_torrent()
+        site = FakeSite(
+            site_id=9,
+            name="TangPT",
+            url="https://tangpt.top/",
+            domain="tangpt.top",
+        )
+        results, config, fingerprint = self.build_results(self.plugin, site, data)
+        config["family"] = "tangpt"
+        config["credential"] = "p" * 32
+
+        class FakeQbittorrent:
+            def get_torrents(self, ids=None):
+                return [], False
+
+            def add_torrent(self, content, **kwargs):
+                return True, ["task-id"]
+
+            def recheck_torrents(self, ids=None):
+                return True
+
+        with patch.object(
+                self.module.requests,
+                "get",
+                return_value=FakeResponse(status_code=200, content=data),
+        ) as get:
+            self.plugin._UnCrossSeedChecker__execute_auto_crossseed(
+                {"qBittorrent": self.service(FakeQbittorrent())},
+                [config],
+                results,
+            )
+
+        self.assertIn(
+            f"download.php?id=42&passkey={'p' * 32}",
+            get.call_args.args[0],
+        )
+        self.assertNotIn("auth.nexus", get.call_args.kwargs["headers"])
+        self.assertEqual("seeding", results["items"][0]["crossseed_action"])
+
+    def test_poll_starts_qbittorrent_after_verification(self):
+        info_hash = "a" * 40
+        pieces_hash = "b" * 40
+        self.pending = {
+            "items": [{
+                "key": f"1:{pieces_hash}",
+                "site_id": 1,
+                "pieces_hash": pieces_hash,
+                "info_hash": info_hash,
+                "downloader": "qBittorrent",
+                "downloader_type": "qbittorrent",
+                "status": "verifying",
+                "added_at": __import__("time").time(),
+            }]
+        }
+
+        class FakeQbittorrent:
+            def __init__(self):
+                self.started = []
+
+            def get_torrents(self, ids=None):
+                return [{
+                    "hash": info_hash,
+                    "state": "pausedUP",
+                    "progress": 1.0,
+                }], False
+
+            def start_torrents(self, ids=None):
+                self.started.append(ids)
+                return True
+
+        instance = FakeQbittorrent()
+        self.plugin._UnCrossSeedChecker__get_services = lambda: {
+            "qBittorrent": self.service(instance)
+        }
+
+        self.plugin._UnCrossSeedChecker__poll_pending_crossseed()
+
+        self.assertEqual([[info_hash]], instance.started)
+        self.assertEqual("seeding", self.pending["items"][0]["status"])
+
+    def test_poll_timeout_stops_and_marks_failed(self):
+        info_hash = "a" * 40
+        pieces_hash = "b" * 40
+        self.pending = {
+            "items": [{
+                "key": f"1:{pieces_hash}",
+                "site_id": 1,
+                "pieces_hash": pieces_hash,
+                "info_hash": info_hash,
+                "downloader": "qBittorrent",
+                "downloader_type": "qbittorrent",
+                "status": "verifying",
+                "added_at": __import__("time").time() - 31 * 60,
+            }]
+        }
+
+        class FakeQbittorrent:
+            def __init__(self):
+                self.stopped = []
+
+            def get_torrents(self, ids=None):
+                return [{
+                    "hash": info_hash,
+                    "state": "checkingUP",
+                    "progress": 0.4,
+                }], False
+
+            def stop_torrents(self, ids=None):
+                self.stopped.append(ids)
+                return True
+
+        instance = FakeQbittorrent()
+        self.plugin._UnCrossSeedChecker__get_services = lambda: {
+            "qBittorrent": self.service(instance)
+        }
+
+        self.plugin._UnCrossSeedChecker__poll_pending_crossseed()
+
+        self.assertEqual([[info_hash]], instance.stopped)
+        self.assertEqual("failed", self.pending["items"][0]["status"])
+        self.assertIn("校验超过", self.pending["items"][0]["message"])
+
+    def test_poll_starts_transmission_after_verification(self):
+        info_hash = "a" * 40
+        pieces_hash = "b" * 40
+        self.pending = {
+            "items": [{
+                "key": f"1:{pieces_hash}",
+                "site_id": 1,
+                "pieces_hash": pieces_hash,
+                "info_hash": info_hash,
+                "downloader": "Transmission",
+                "downloader_type": "transmission",
+                "status": "verifying",
+                "added_at": __import__("time").time(),
+            }]
+        }
+
+        class FakeTransmissionTorrent:
+            hashString = info_hash
+            status = "stopped"
+            percent_done = 1.0
+
+        class FakeTransmission:
+            def __init__(self):
+                self.started = []
+
+            def get_torrents(self, ids=None):
+                return [FakeTransmissionTorrent()], False
+
+            def start_torrents(self, ids=None):
+                self.started.append(ids)
+                return True
+
+        instance = FakeTransmission()
+        self.plugin._UnCrossSeedChecker__get_services = lambda: {
+            "Transmission": self.service(instance, "transmission")
+        }
+
+        self.plugin._UnCrossSeedChecker__poll_pending_crossseed()
+
+        self.assertEqual([[info_hash]], instance.started)
+        self.assertEqual("seeding", self.pending["items"][0]["status"])
+
+    def test_aggregate_contents_preserves_sources_and_save_paths(self):
+        torrents = [
+            {
+                "pieces_hash": "c" * 40,
+                "info_hash": "1" * 40,
+                "name": "Movie",
+                "size": 100,
+                "downloader": "qBittorrent",
+                "downloader_type": "qbittorrent",
+                "save_path": "/downloads/Movie",
+                "comment": "",
+                "source_sites": [],
+            },
+            {
+                "pieces_hash": "c" * 40,
+                "info_hash": "2" * 40,
+                "name": "Movie",
+                "size": 100,
+                "downloader": "Transmission",
+                "downloader_type": "transmission",
+                "save_path": "/media/Movie",
+                "comment": "",
+                "source_sites": [],
+            },
+        ]
+        contents = self.plugin._UnCrossSeedChecker__aggregate_contents(torrents)
+
+        self.assertEqual(1, len(contents))
+        self.assertEqual(
+            ["qBittorrent", "Transmission"], contents[0]["downloaders"]
+        )
+        self.assertEqual(
+            ["/downloads/Movie", "/media/Movie"], contents[0]["save_paths"]
+        )
+        self.assertEqual(
+            ["qBittorrent", "Transmission"],
+            [source["downloader"] for source in contents[0]["sources"]],
+        )
 
 
 class TransmissionNormalizeTest(UnCrossSeedCheckerBaseTest):

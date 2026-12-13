@@ -6,7 +6,7 @@ MoviePilot V3 插件。扫描所选下载器中已完成的种子，计算内容
 
 ## 版本
 
-- 当前版本：`3.2.0`
+- 当前版本：`3.2.2`
 - 插件目录：`plugins.v3/uncrossseedchecker`
 - 最低系统版本：`>=3.0.0`
 
@@ -26,7 +26,7 @@ MoviePilot V3 插件。扫描所选下载器中已完成的种子，计算内容
 - 站点查询结果分为已存在、缺失、查询失败、无凭据、不支持等状态。
 - 页面分别列出“可辅种种子”和“可发种种子”，同一内容可同时出现在两个列表中。
 - 已命中站点跳转种子详情页；缺失站点跳转站内搜索页；本地 `comment` 有效时优先作为来源链接。
-- 可选自动辅种：命中目标站点后自动下载种子、校验 `pieces_hash` 并添加到指定下载器，
+- 可选自动辅种：命中目标站点后自动下载种子，按源保存路径添加并跳过校验直接做种；
   支持自定义标签和重复种子跳过。
 - 支持立即运行、TG 命令 `/uncross_seed_check`、`POST /run` 和可选 cron。
 - 通知只发送摘要，避免超长消息。
@@ -39,10 +39,10 @@ MoviePilot V3 插件。扫描所选下载器中已完成的种子，计算内容
 | 憨憨 | `POST {站点地址}/nexusapi/pieces-hash` | Tracker passkey 或站点 API Key/Token |
 | 好学 / FluxTorrent | `POST {站点地址}/api/v1/crossseed/lookup` | `fxo_` 开头的站点 API Key/Token |
 | HDChina | `POST https://api.hdwing.org/v1/comp/pieces-hash` | Tracker passkey 或站点 Key/Token |
-| TangPT | `POST {站点地址}/api/third-party/pieces-hash` | `auth.nexus` 请求头，值取自 Tracker passkey 或站点 Key/Token |
+| TangPT | `POST {站点地址}/api/pieces-hash` | 请求体 `passkey`，值取自 Tracker passkey 或站点 Key/Token |
 
-通用 NexusPHP 请求体为 `{"passkey": "...", "pieces_hash": ["..."]}`，响应中的
-`data` 为 `{pieces_hash: torrent_id}`。每批最多 100 个哈希。
+通用 NexusPHP 与 TangPT 请求体均为 `{"passkey": "...", "pieces_hash": ["..."]}`，
+响应中的 `data` 为 `{pieces_hash: torrent_id}`。每批最多 100 个哈希。
 
 ## 凭据来源
 
@@ -79,10 +79,20 @@ Transmission 自定义目录：/transmission/torrents
 ```
 
 - Docker 部署时，必须把宿主机上的种子目录挂载到 MoviePilot 容器内，并填写容器内路径。
+
+```yaml
+services:
+  moviepilot:
+    volumes:
+      - ./transmission/config/torrents:/transmission/torrents:ro
+```
+
 - qBittorrent 文件缺失时会尝试调用 `torrents_export()` 导出种子；该接口需要 qBittorrent
   4.5.0 及以上版本。
 - Transmission 没有远程导出接口，未配置种子目录时相关种子会显示“未配置种子目录”，
   无法计算 `pieces_hash`。
+- 自动辅种时会把源种子的保存路径传给辅种下载器。该路径必须在两个下载器容器内
+  指向同一份数据，否则跳过校验后仍可能因文件缺失而无法做种。
 
 ## 配置项
 
@@ -104,14 +114,24 @@ Transmission 自定义目录：/transmission/torrents
 ## 自动辅种
 
 - 仅对查询结果为“已存在”的目标站点执行，不会处理缺失、失败或无凭据站点。
-- 优先使用站点接口返回的 `download_url`，否则生成 `download.php?id=` 下载链接。
-- 下载时使用站点配置中的 Cookie 和 Referer；TangPT 额外携带 `auth.nexus` 请求头。
+- 优先使用站点接口返回的 `download_url`；否则按适配器生成下载链接：
+  NexusPHP/TangPT 使用 `download.php?id=&passkey=`，Flux 使用
+  `api/v1/crossseed/dl/{id}`。
+- 下载时使用站点配置中的 Cookie 和 Referer；Flux 额外携带
+  `Authorization: Token`，HDChina 携带 `Authorization: Bearer`，TangPT 通过下载
+  链接中的 `passkey` 鉴权。
 - 下载完成后重新解析种子并校验 `pieces_hash`，与查询内容不一致时直接失败，不会添加错误任务。
 - qBittorrent 会先按目标种子的 `info_hash` 检查是否已存在；Transmission 使用
   `add_torrent_with_status` 的 `torrent-duplicate` 标志识别重复任务。
-- 添加 qBittorrent 时传 `tag`，添加 Transmission 时传 `labels`。
+- 添加时优先复用辅种下载器自身的保存路径，其次使用任意本地来源的保存路径。
+- qBittorrent 使用 `is_skip_checking=True` 跳过哈希校验，添加后立即启动并写入标签，
+  不再调用 `recheck_torrents`，大量种子场景下不会逐个等待校验。
+- Transmission RPC 没有可靠的跳过校验参数，插件会以非暂停状态添加并立即标记为
+  “已开始做种”；Transmission 仍可能在后台自行校验，这是下载器限制。
+- 同一内容在辅种下载器中已存在时会直接跳过，不会重复添加。
+- 旧版本遗留的待校验记录仍会由每分钟轮询服务兼容处理，新任务不再进入该流程。
 - 自动辅种失败或跳过不会改变站点查询结论，也不会把内容改判为“目标站点缺失”。
-- 每批自动辅种结果会记录在页面“可辅种种子列表”和通知摘要中，包括新增、失败、跳过数量。
+- 页面和通知摘要会记录新增、待校验、已开始做种、失败和跳过数量。
 
 ## 结果说明
 
@@ -132,7 +152,7 @@ Transmission 自定义目录：/transmission/torrents
 - **查询未知种子列表**：仅包含失败、无凭据、不支持或中止的查询，不能据此判断缺失。
 
 顶部展示目标站点、可查询站点、无凭据站点、站点覆盖率、可辅种内容、可发种内容、
-查询未知和全覆盖内容。
+查询未知和全覆盖内容，以及自动辅种的待校验和已开始做种数量。
 
 ## 命令与接口
 
